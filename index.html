@@ -81,7 +81,7 @@
   <script crossorigin="anonymous" integrity="sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z"
           src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
   <script crossorigin="anonymous" integrity="sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1"
-          src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+          src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
   <script crossorigin="anonymous" integrity="sha384-l8ah+VgaWtk1mvOe9VC+OirC6qHFF4yH7l7mKRidV9MSti3E9F463bMp6ZVN4kuC"
           src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.112.3"></script>
   <script crossorigin="anonymous" integrity="sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI"
@@ -160,7 +160,7 @@ const {
   useRef,
   useEffect
 } = React;
-const APP_VERSION = "V22";
+const APP_VERSION = "V23";
 
 // ===== CONFIG SUPABASE =====
 const SUPABASE_URL = "https://atbkjmvogkuekrcoevkn.supabase.co";
@@ -4346,11 +4346,26 @@ function TelaOSxDTS({
   const [aberto, setAberto] = useState({
     sem: true
   });
+  const [detalhe, setDetalhe] = useState(null); // id_atividade com o parecer aberto
+  // Toque no número do topo: abre a lista correspondente e rola até ela.
+  function irPara(id) {
+    setAberto(a => ({
+      ...a,
+      [id]: true
+    }));
+    setTimeout(() => {
+      const el = document.getElementById("osdts-" + id);
+      if (el) el.scrollIntoView({
+        behavior: "smooth",
+        block: "start"
+      });
+    }, 50);
+  }
   async function carregar() {
     setCarregando(true);
     setErro("");
     try {
-      const [vs, ds, ult] = await Promise.all([lerTudo(() => supa.from("visitas_os").select("id_atividade,os,equipe,data,status,motivo,exige,servico,bairro,tempo_h").gte("data", de).lte("data", ate).order("data", {
+      const [vs, ds, ult] = await Promise.all([lerTudo(() => supa.from("visitas_os").select("id_atividade,os,equipe,data,status,motivo,exige,servico,bairro,tempo_h,parecer").gte("data", de).lte("data", ate).order("data", {
         ascending: false
       })), lerTudo(() => supa.from("dts").select("id,numero_os,numero_os_base,data_atividade,horario_emissao,pdf_path,atividade").is("excluido_em", null).gte("data_atividade", de).lte("data_atividade", ate).order("data_atividade", {
         ascending: false
@@ -4470,14 +4485,17 @@ function TelaOSxDTS({
   function Kpi({
     valor,
     rotulo,
-    cor
+    cor,
+    ir
   }) {
     return /*#__PURE__*/React.createElement("div", {
+      onClick: ir ? () => irPara(ir) : undefined,
       style: {
         flex: "1 1 120px",
         border: "1px solid #e3e7eb",
         borderRadius: 10,
-        padding: "10px 12px"
+        padding: "10px 12px",
+        cursor: ir ? "pointer" : "default"
       }
     }, /*#__PURE__*/React.createElement("div", {
       style: {
@@ -4492,7 +4510,7 @@ function TelaOSxDTS({
         color: "#777",
         marginTop: 3
       }
-    }, rotulo));
+    }, rotulo, ir ? " ›" : ""));
   }
   function Bloco({
     id,
@@ -4504,11 +4522,13 @@ function TelaOSxDTS({
   }) {
     const ab = !!aberto[id];
     return /*#__PURE__*/React.createElement("div", {
+      id: "osdts-" + id,
       style: {
         border: "1px solid #e3e7eb",
         borderRadius: 10,
         margin: "12px 0",
-        overflow: "hidden"
+        overflow: "hidden",
+        scrollMarginTop: 90
       }
     }, /*#__PURE__*/React.createElement("div", {
       onClick: () => setAberto(a => ({
@@ -4551,26 +4571,71 @@ function TelaOSxDTS({
       }
     }, nota), children));
   }
+  // Toque na OS mostra o parecer da equipe — é ele que diz se o serviço foi feito.
+  // O parecer chega limpo do PC (sem endereço, nome, telefone ou CPF do morador).
   const Linha = ({
     v,
     extra
-  }) => /*#__PURE__*/React.createElement("div", {
-    style: {
-      padding: "8px 0",
-      borderTop: "1px solid #f0f2f4",
-      fontSize: 13,
-      lineHeight: 1.4
-    }
-  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("b", null, fmtDia(v.data)), " \xB7 ", v.equipe, " \xB7 OS ", /*#__PURE__*/React.createElement("b", null, v.os)), /*#__PURE__*/React.createElement("div", {
-    style: {
-      color: "#555"
-    }
-  }, curto(v.servico), v.bairro ? " — " + v.bairro : ""), extra && /*#__PURE__*/React.createElement("div", {
-    style: {
-      color: "#777",
-      fontSize: 12
-    }
-  }, extra));
+  }) => {
+    const ab = detalhe === v.id_atividade;
+    return /*#__PURE__*/React.createElement("div", {
+      style: {
+        padding: "8px 0",
+        borderTop: "1px solid #f0f2f4",
+        fontSize: 13,
+        lineHeight: 1.4
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      onClick: () => setDetalhe(ab ? null : v.id_atividade),
+      style: {
+        cursor: "pointer"
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        display: "flex",
+        justifyContent: "space-between",
+        gap: 8
+      }
+    }, /*#__PURE__*/React.createElement("span", null, /*#__PURE__*/React.createElement("b", null, fmtDia(v.data)), " \xB7 ", v.equipe, " \xB7 OS ", /*#__PURE__*/React.createElement("b", null, v.os)), /*#__PURE__*/React.createElement("span", {
+      style: {
+        color: AZUL,
+        fontSize: 12,
+        whiteSpace: "nowrap"
+      }
+    }, ab ? "fechar ▲" : "parecer ▼")), /*#__PURE__*/React.createElement("div", {
+      style: {
+        color: "#555"
+      }
+    }, curto(v.servico), v.bairro ? " — " + v.bairro : "")), extra && /*#__PURE__*/React.createElement("div", {
+      style: {
+        color: "#777",
+        fontSize: 12
+      }
+    }, extra), ab && /*#__PURE__*/React.createElement("div", {
+      style: {
+        marginTop: 6,
+        background: "#f6f8fa",
+        border: "1px solid #e3e7eb",
+        borderRadius: 8,
+        padding: "8px 10px",
+        fontSize: 12.5
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        color: "#555",
+        marginBottom: 4
+      }
+    }, /*#__PURE__*/React.createElement("b", null, v.status || "–"), v.motivo ? " · " + v.motivo : "", v.tempo_h != null ? " · " + Number(v.tempo_h).toFixed(1).replace(".", ",") + "h na OS" : ""), /*#__PURE__*/React.createElement("div", {
+      style: {
+        whiteSpace: "pre-wrap",
+        color: "#222"
+      }
+    }, v.parecer || /*#__PURE__*/React.createElement("i", {
+      style: {
+        color: "#999"
+      }
+    }, "Sem parecer."))));
+  };
   return /*#__PURE__*/React.createElement("div", {
     style: {
       maxWidth: 760,
@@ -4682,15 +4747,18 @@ function TelaOSxDTS({
   }, /*#__PURE__*/React.createElement(Kpi, {
     valor: pct == null ? "–" : pct + "%",
     rotulo: "das OS que exigem DTS t\xEAm DTS",
-    cor: corPct(pct)
+    cor: corPct(pct),
+    ir: "com"
   }), /*#__PURE__*/React.createElement(Kpi, {
     valor: semDts.length,
     rotulo: "OS sem DTS",
-    cor: semDts.length ? VERM : VERDE
+    cor: semDts.length ? VERM : VERDE,
+    ir: "sem"
   }), /*#__PURE__*/React.createElement(Kpi, {
     valor: conferir.length,
     rotulo: "a conferir",
-    cor: conferir.length ? AMAR : "#999"
+    cor: conferir.length ? AMAR : "#999",
+    ir: "conf"
   })), equipe === "todas" && porEquipe.length > 0 && /*#__PURE__*/React.createElement("div", {
     style: {
       border: "1px solid #e3e7eb",

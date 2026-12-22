@@ -153,7 +153,7 @@
 
   <script type="text/babel">
     const { useState, useRef, useEffect } = React;
-    const APP_VERSION = "V22";
+    const APP_VERSION = "V23";
 
     // ===== CONFIG SUPABASE =====
     const SUPABASE_URL = "https://atbkjmvogkuekrcoevkn.supabase.co";
@@ -2494,13 +2494,19 @@
       const [carregando,setCarregando]=useState(false);
       const [erro,setErro]=useState("");
       const [aberto,setAberto]=useState({sem:true});
+      const [detalhe,setDetalhe]=useState(null);  // id_atividade com o parecer aberto
+      // Toque no número do topo: abre a lista correspondente e rola até ela.
+      function irPara(id){
+        setAberto(a=>({...a,[id]:true}));
+        setTimeout(()=>{ const el=document.getElementById("osdts-"+id); if(el) el.scrollIntoView({behavior:"smooth",block:"start"}); },50);
+      }
 
       async function carregar(){
         setCarregando(true); setErro("");
         try{
           const [vs, ds, ult]=await Promise.all([
             lerTudo(()=>supa.from("visitas_os")
-              .select("id_atividade,os,equipe,data,status,motivo,exige,servico,bairro,tempo_h")
+              .select("id_atividade,os,equipe,data,status,motivo,exige,servico,bairro,tempo_h,parecer")
               .gte("data",de).lte("data",ate).order("data",{ascending:false})),
             lerTudo(()=>supa.from("dts")
               .select("id,numero_os,numero_os_base,data_atividade,horario_emissao,pdf_path,atividade")
@@ -2586,15 +2592,16 @@
         border:"1px solid "+(ativo?AZUL:"#ccd2d8"),background:ativo?AZUL:"#fff",color:ativo?"#fff":"#44505c"});
       const curto=s=>String(s||"").replace(/^\d+\s*-\s*/,"").slice(0,60);
 
-      function Kpi({ valor, rotulo, cor }){
-        return (<div style={{flex:"1 1 120px",border:"1px solid #e3e7eb",borderRadius:10,padding:"10px 12px"}}>
+      function Kpi({ valor, rotulo, cor, ir }){
+        return (<div onClick={ir?()=>irPara(ir):undefined}
+          style={{flex:"1 1 120px",border:"1px solid #e3e7eb",borderRadius:10,padding:"10px 12px",cursor:ir?"pointer":"default"}}>
           <div style={{fontSize:24,fontWeight:700,color:cor||"#222",lineHeight:1.1}}>{valor}</div>
-          <div style={{fontSize:11.5,color:"#777",marginTop:3}}>{rotulo}</div>
+          <div style={{fontSize:11.5,color:"#777",marginTop:3}}>{rotulo}{ir?" ›":""}</div>
         </div>);
       }
       function Bloco({ id, titulo, qtd, cor, nota, children }){
         const ab=!!aberto[id];
-        return (<div style={{border:"1px solid #e3e7eb",borderRadius:10,margin:"12px 0",overflow:"hidden"}}>
+        return (<div id={"osdts-"+id} style={{border:"1px solid #e3e7eb",borderRadius:10,margin:"12px 0",overflow:"hidden",scrollMarginTop:90}}>
           <div onClick={()=>setAberto(a=>({...a,[id]:!a[id]}))}
             style={{display:"flex",justifyContent:"space-between",alignItems:"center",padding:"11px 13px",
                     cursor:"pointer",background:"#fafbfc"}}>
@@ -2607,12 +2614,28 @@
           </div>)}
         </div>);
       }
-      const Linha=({ v, extra })=>(
-        <div style={{padding:"8px 0",borderTop:"1px solid #f0f2f4",fontSize:13,lineHeight:1.4}}>
-          <div><b>{fmtDia(v.data)}</b> · {v.equipe} · OS <b>{v.os}</b></div>
-          <div style={{color:"#555"}}>{curto(v.servico)}{v.bairro?" — "+v.bairro:""}</div>
+      // Toque na OS mostra o parecer da equipe — é ele que diz se o serviço foi feito.
+      // O parecer chega limpo do PC (sem endereço, nome, telefone ou CPF do morador).
+      const Linha=({ v, extra })=>{
+        const ab=detalhe===v.id_atividade;
+        return (<div style={{padding:"8px 0",borderTop:"1px solid #f0f2f4",fontSize:13,lineHeight:1.4}}>
+          <div onClick={()=>setDetalhe(ab?null:v.id_atividade)} style={{cursor:"pointer"}}>
+            <div style={{display:"flex",justifyContent:"space-between",gap:8}}>
+              <span><b>{fmtDia(v.data)}</b> · {v.equipe} · OS <b>{v.os}</b></span>
+              <span style={{color:AZUL,fontSize:12,whiteSpace:"nowrap"}}>{ab?"fechar ▲":"parecer ▼"}</span>
+            </div>
+            <div style={{color:"#555"}}>{curto(v.servico)}{v.bairro?" — "+v.bairro:""}</div>
+          </div>
           {extra && <div style={{color:"#777",fontSize:12}}>{extra}</div>}
+          {ab && (<div style={{marginTop:6,background:"#f6f8fa",border:"1px solid #e3e7eb",borderRadius:8,padding:"8px 10px",fontSize:12.5}}>
+            <div style={{color:"#555",marginBottom:4}}>
+              <b>{v.status||"–"}</b>{v.motivo?" · "+v.motivo:""}
+              {v.tempo_h!=null?" · "+Number(v.tempo_h).toFixed(1).replace(".",",")+"h na OS":""}
+            </div>
+            <div style={{whiteSpace:"pre-wrap",color:"#222"}}>{v.parecer || <i style={{color:"#999"}}>Sem parecer.</i>}</div>
+          </div>)}
         </div>);
+      };
 
       return (<div style={{maxWidth:760,margin:"0 auto",padding:16,background:"#fff",minHeight:"100vh"}}>
         <div className="header" style={{borderRadius:10}}>
@@ -2653,9 +2676,9 @@
 
         {!carregando && !erro && (<>
           <div style={{display:"flex",gap:8,flexWrap:"wrap",margin:"12px 0"}}>
-            <Kpi valor={pct==null?"–":pct+"%"} rotulo="das OS que exigem DTS têm DTS" cor={corPct(pct)} />
-            <Kpi valor={semDts.length} rotulo="OS sem DTS" cor={semDts.length?VERM:VERDE} />
-            <Kpi valor={conferir.length} rotulo="a conferir" cor={conferir.length?AMAR:"#999"} />
+            <Kpi valor={pct==null?"–":pct+"%"} rotulo="das OS que exigem DTS têm DTS" cor={corPct(pct)} ir="com" />
+            <Kpi valor={semDts.length} rotulo="OS sem DTS" cor={semDts.length?VERM:VERDE} ir="sem" />
+            <Kpi valor={conferir.length} rotulo="a conferir" cor={conferir.length?AMAR:"#999"} ir="conf" />
           </div>
 
           {equipe==="todas" && porEquipe.length>0 && (

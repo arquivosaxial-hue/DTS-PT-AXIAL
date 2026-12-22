@@ -16,8 +16,11 @@
 -- só evita que o painel e a planilha discordem.
 --
 -- O QUE NÃO VEM DA IGUÁ, DE PROPÓSITO
--- Endereço completo, parecer e nome do técnico ficam de fora. Endereço de
--- morador é dado pessoal de terceiro (LGPD), e bairro basta para a cobrança.
+-- Endereço do morador e nome do técnico ficam de fora. Endereço de morador é
+-- dado pessoal de terceiro (LGPD), e bairro basta para a cobrança.
+-- O PARECER vem (pedido do administrador em 22/12/2026: é ele que diz se a
+-- equipe trabalhou), mas limpo pelo script do PC antes do envio — sem o
+-- cabeçalho de endereço e sem nome, telefone e CPF do morador. Só o admin lê.
 --
 -- COMO O SCRIPT GRAVA SEM SENHA DE ADMIN
 -- Por uma chave própria, que só serve para chamar importar_visitas_os(). Ela
@@ -39,8 +42,12 @@ create table if not exists public.visitas_os (
   servico       text,
   bairro        text,
   tempo_h       numeric,                      -- do início ao fechamento, em horas
+  parecer       text,                         -- texto da equipe, já limpo (ver acima)
   atualizado_em timestamptz not null default now()
 );
+
+-- Para quem rodou a primeira versão deste arquivo, que não tinha o parecer.
+alter table public.visitas_os add column if not exists parecer text;
 
 create index if not exists visitas_os_data_idx on public.visitas_os (data);
 
@@ -87,7 +94,7 @@ begin
   end if;
 
   insert into public.visitas_os (id_atividade, os, equipe, data, status, motivo,
-                                 exige, servico, bairro, tempo_h, atualizado_em)
+                                 exige, servico, bairro, tempo_h, parecer, atualizado_em)
   select (v->>'id')::bigint,
          left(upper(trim(v->>'os')), 20),
          left(v->>'equipe', 30),
@@ -98,6 +105,7 @@ begin
          left(nullif(v->>'servico',''), 120),
          left(nullif(v->>'bairro',''), 60),
          nullif(v->>'tempo_h','')::numeric,
+         left(nullif(v->>'parecer',''), 1500),
          now()
     from jsonb_array_elements(p_visitas) as v
    where nullif(v->>'id','') is not null
@@ -107,6 +115,7 @@ begin
          os = excluded.os, equipe = excluded.equipe, data = excluded.data,
          status = excluded.status, motivo = excluded.motivo, exige = excluded.exige,
          servico = excluded.servico, bairro = excluded.bairro, tempo_h = excluded.tempo_h,
+         parecer = excluded.parecer,
          atualizado_em = now();
 
   get diagnostics v_n = row_count;
