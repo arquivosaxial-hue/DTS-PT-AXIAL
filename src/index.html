@@ -146,6 +146,21 @@
     .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,.5); display:flex; align-items:center; justify-content:center; z-index:200; padding:20px; }
     .modal { background:#fff; border-radius:12px; padding:18px; width:100%; max-width:360px; }
     .modal h3 { margin:0 0 10px; font-size:15px; }
+    /* Relatório OS × DTS: montado fora do #root (portal) e só aparece na impressão.
+       Na hora de imprimir o body ganha a classe e todo o resto some. */
+    @media screen { .so-impressao { display:none; } }
+    @media print {
+      body.imprimindo-osdts > *:not(.so-impressao) { display:none !important; }
+      body.imprimindo-osdts { background:#fff; }
+      .so-impressao { display:block; font-family:Arial,Helvetica,sans-serif; color:#111; font-size:10.5pt; }
+      .so-impressao .quebra { break-before:page; page-break-before:always; }
+      .so-impressao table { width:100%; border-collapse:collapse; margin:4px 0 12px; }
+      .so-impressao th, .so-impressao td { border:1px solid #bbb; padding:3px 5px; text-align:left; vertical-align:top; font-size:9pt; }
+      .so-impressao th { background:#eef1f4; }
+      .so-impressao tr { break-inside:avoid; }
+      .so-impressao h2 { font-size:12pt; margin:14px 0 4px; }
+      @page { margin:12mm; }
+    }
   </style>
 </head>
 <body>
@@ -153,7 +168,7 @@
 
   <script type="text/babel">
     const { useState, useRef, useEffect } = React;
-    const APP_VERSION = "V24";
+    const APP_VERSION = "V25";
 
     // ===== CONFIG SUPABASE =====
     const SUPABASE_URL = "https://atbkjmvogkuekrcoevkn.supabase.co";
@@ -2495,6 +2510,20 @@
       const [erro,setErro]=useState("");
       const [aberto,setAberto]=useState({sem:true});
       const [detalhe,setDetalhe]=useState(null);  // id_atividade com o parecer aberto
+      const [impressao,setImpressao]=useState(null); // "resumo" | "equipes"
+      // Imprimir/PDF: monta o relatório, espera o React desenhar e chama a impressão do
+      // navegador — no celular ela oferece "Salvar como PDF". Funciona offline, com o
+      // que já está carregado na tela.
+      function imprimir(modo){
+        setImpressao(modo);
+        setTimeout(()=>{
+          document.body.classList.add("imprimindo-osdts");
+          const fim=()=>{ document.body.classList.remove("imprimindo-osdts"); setImpressao(null);
+                          window.removeEventListener("afterprint",fim); };
+          window.addEventListener("afterprint",fim);
+          window.print();
+        },150);
+      }
       // Toque no número do topo: abre a lista correspondente e rola até ela.
       function irPara(id){
         setAberto(a=>({...a,[id]:true}));
@@ -2685,7 +2714,94 @@
         </div>);
       };
 
+      // ---------------------------------------------------------- relatório (impressão)
+      const fmtData=iso=>iso ? iso.slice(8,10)+"/"+iso.slice(5,7)+"/"+iso.slice(0,4) : "";
+      const doGrupo=e=>{
+        const ex=exigem.filter(v=>e==null || v.equipe===e);
+        const sem=ex.filter(v=>!comDts(v) && !parecida(v));
+        const dif=ex.filter(v=>!comDts(v) && parecida(v));
+        const ok=ex.filter(v=>comDts(v));
+        const conf=visitas.filter(v=>v.exige==="conferir" && (e==null || v.equipe===e) && !comDts(v) && !parecida(v));
+        return {e, n:ex.length, sem, dif, ok, conf, p:ex.length?Math.round(100*(ok.length+dif.length)/ex.length):null};
+      };
+      const ordem=l=>[...l].sort((a,b)=>(a.data+a.equipe+a.os).localeCompare(b.data+b.equipe+b.os));
+      const trecho=t=>{ t=String(t||""); return t.length>220 ? t.slice(0,220)+"…" : t; };
+      const horas=v=>v.tempo_h!=null ? Number(v.tempo_h).toFixed(1).replace(".",",")+"h" : "";
+
+      function Cabecalho({ titulo }){
+        return (<div style={{borderBottom:"2px solid #185FA5",paddingBottom:6,marginBottom:8}}>
+          <div style={{fontSize:15,fontWeight:700}}>Construtora Axial — Controle OS × DTS{titulo?" — "+titulo:""}</div>
+          <div style={{fontSize:9.5,color:"#444",marginTop:2}}>
+            Período: {fmtData(de)} a {fmtData(ate)}
+            {info ? " · Dados da Iguá até "+fmtData(info.ultimaData) : ""}
+            {" · Emitido em "+new Date().toLocaleString("pt-BR",{dateStyle:"short",timeStyle:"short"})}
+          </div>
+        </div>);
+      }
+      function Listas({ g, comEquipe }){
+        return (<>
+          <h2>OS sem DTS ({g.sem.length})</h2>
+          {g.sem.length===0 ? <p>Nenhuma no período.</p> : (
+            <table><thead><tr><th>Data</th>{comEquipe&&<th>Equipe</th>}<th>OS</th><th>Serviço</th><th>Bairro</th><th>Situação</th></tr></thead>
+            <tbody>{ordem(g.sem).map(v=><tr key={v.id_atividade}>
+              <td>{fmtDia(v.data)}</td>{comEquipe&&<td>{v.equipe}</td>}<td>{v.os}</td><td>{curto(v.servico)}</td><td>{v.bairro}</td>
+              <td>{v.status==="concluído" ? "concluída"
+                   : <>continua outro dia{v.parecer?<div style={{color:"#555",marginTop:2}}>{trecho(v.parecer)}</div>:null}</>}</td>
+            </tr>)}</tbody></table>)}
+          {g.dif.length>0 && (<>
+            <h2>DTS com número diferente ({g.dif.length}) — contam como cobertas</h2>
+            <table><thead><tr><th>Data</th>{comEquipe&&<th>Equipe</th>}<th>OS</th><th>Como a DTS foi lançada</th></tr></thead>
+            <tbody>{ordem(g.dif).map(v=><tr key={v.id_atividade}>
+              <td>{fmtDia(v.data)}</td>{comEquipe&&<td>{v.equipe}</td>}<td>{v.os}</td><td>{parecida(v).como}</td>
+            </tr>)}</tbody></table></>)}
+          {g.conf.length>0 && (<>
+            <h2>A conferir ({g.conf.length})</h2>
+            <table><thead><tr><th>Data</th>{comEquipe&&<th>Equipe</th>}<th>OS</th><th>Tempo</th><th>Parecer da equipe</th></tr></thead>
+            <tbody>{ordem(g.conf).map(v=><tr key={v.id_atividade}>
+              <td>{fmtDia(v.data)}</td>{comEquipe&&<td>{v.equipe}</td>}<td>{v.os}</td><td>{horas(v)}</td><td>{trecho(v.parecer)||"—"}</td>
+            </tr>)}</tbody></table></>)}
+        </>);
+      }
+      const Regra=()=>(<p style={{fontSize:8.5,color:"#555",marginTop:10}}>
+        Exige DTS: OS concluída, e morador ausente quando o parecer diz que o serviço continua outro dia.
+        Não exige: solicitação indevida, morador ausente com menos de 1h na OS e visita não concluída por chuva.
+        Uma DTS por OS por dia. OS de retorno digitada sem o “R” conta normalmente.</p>);
+
+      function Relatorio(){
+        const lista = equipe==="todas" ? equipes : [equipe];
+        if(impressao==="resumo"){
+          const grupos=lista.map(doGrupo).filter(g=>g.n||g.conf.length);
+          const tot=doGrupo(equipe==="todas"?null:equipe);
+          return (<div className="so-impressao">
+            <Cabecalho titulo={equipe==="todas"?"resumo geral":equipe} />
+            <table><thead><tr><th>Equipe</th><th>Exigem DTS</th><th>Com DTS</th><th>Número diferente</th><th>Sem DTS</th><th>A conferir</th><th>Cobertura</th></tr></thead>
+            <tbody>
+              {grupos.map(g=><tr key={g.e}><td>{g.e}</td><td>{g.n}</td><td>{g.ok.length}</td><td>{g.dif.length}</td>
+                <td><b>{g.sem.length}</b></td><td>{g.conf.length}</td><td><b>{g.p==null?"–":g.p+"%"}</b></td></tr>)}
+              {equipe==="todas" && <tr style={{fontWeight:700}}><td>Total</td><td>{tot.n}</td><td>{tot.ok.length}</td><td>{tot.dif.length}</td>
+                <td>{tot.sem.length}</td><td>{tot.conf.length}</td><td>{tot.p==null?"–":tot.p+"%"}</td></tr>}
+            </tbody></table>
+            <Listas g={tot} comEquipe={equipe==="todas"} />
+            <Regra />
+          </div>);
+        }
+        const grupos=lista.map(doGrupo).filter(g=>g.n||g.conf.length);
+        return (<div className="so-impressao">
+          {grupos.map((g,i)=>(<div key={g.e} className={i?"quebra":""}>
+            <Cabecalho titulo={g.e} />
+            <p style={{fontSize:11,margin:"4px 0 8px"}}>
+              <b>{g.p==null?"–":g.p+"%"}</b> de cobertura · {g.n} OS exigem DTS · {g.ok.length} com DTS
+              {g.dif.length?" · "+g.dif.length+" com número diferente":""} · <b>{g.sem.length} sem DTS</b>
+              {g.conf.length?" · "+g.conf.length+" a conferir":""}
+            </p>
+            <Listas g={g} comEquipe={false} />
+            <Regra />
+          </div>))}
+        </div>);
+      }
+
       return (<div style={{maxWidth:760,margin:"0 auto",padding:16,background:"#fff",minHeight:"100vh"}}>
+        {impressao && ReactDOM.createPortal(<Relatorio />, document.body)}
         <div className="header" style={{borderRadius:10}}>
           <h1>OS × DTS</h1>
           <p>OS executadas que deveriam ter DTS</p>
@@ -2727,6 +2843,12 @@
             <Kpi valor={pct==null?"–":pct+"%"} rotulo="das OS que exigem DTS têm DTS" cor={corPct(pct)} ir="com" />
             <Kpi valor={semDts.length} rotulo="OS sem DTS" cor={semDts.length?VERM:VERDE} ir="sem" />
             <Kpi valor={conferir.length} rotulo="a conferir" cor={conferir.length?AMAR:"#999"} ir="conf" />
+          </div>
+          <div style={{display:"flex",gap:8,flexWrap:"wrap",margin:"0 0 12px"}}>
+            <button className="btn btn-light" style={{flex:"1 1 150px",margin:0}} onClick={()=>imprimir("resumo")}>
+              Imprimir / PDF — resumo{equipe==="todas"?"":" ("+equipe+")"}</button>
+            <button className="btn btn-light" style={{flex:"1 1 150px",margin:0}} onClick={()=>imprimir("equipes")}>
+              {equipe==="todas"?"Imprimir / PDF — equipe por equipe":"Imprimir / PDF — página da "+equipe}</button>
           </div>
 
           {equipe==="todas" && porEquipe.length>0 && (

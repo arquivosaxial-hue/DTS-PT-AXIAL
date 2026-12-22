@@ -149,6 +149,21 @@
     .modal-bg { position:fixed; inset:0; background:rgba(0,0,0,.5); display:flex; align-items:center; justify-content:center; z-index:200; padding:20px; }
     .modal { background:#fff; border-radius:12px; padding:18px; width:100%; max-width:360px; }
     .modal h3 { margin:0 0 10px; font-size:15px; }
+    /* Relatório OS × DTS: montado fora do #root (portal) e só aparece na impressão.
+       Na hora de imprimir o body ganha a classe e todo o resto some. */
+    @media screen { .so-impressao { display:none; } }
+    @media print {
+      body.imprimindo-osdts > *:not(.so-impressao) { display:none !important; }
+      body.imprimindo-osdts { background:#fff; }
+      .so-impressao { display:block; font-family:Arial,Helvetica,sans-serif; color:#111; font-size:10.5pt; }
+      .so-impressao .quebra { break-before:page; page-break-before:always; }
+      .so-impressao table { width:100%; border-collapse:collapse; margin:4px 0 12px; }
+      .so-impressao th, .so-impressao td { border:1px solid #bbb; padding:3px 5px; text-align:left; vertical-align:top; font-size:9pt; }
+      .so-impressao th { background:#eef1f4; }
+      .so-impressao tr { break-inside:avoid; }
+      .so-impressao h2 { font-size:12pt; margin:14px 0 4px; }
+      @page { margin:12mm; }
+    }
   </style>
 </head>
 <body>
@@ -160,7 +175,7 @@ const {
   useRef,
   useEffect
 } = React;
-const APP_VERSION = "V24";
+const APP_VERSION = "V25";
 
 // ===== CONFIG SUPABASE =====
 const SUPABASE_URL = "https://atbkjmvogkuekrcoevkn.supabase.co";
@@ -4347,6 +4362,23 @@ function TelaOSxDTS({
     sem: true
   });
   const [detalhe, setDetalhe] = useState(null); // id_atividade com o parecer aberto
+  const [impressao, setImpressao] = useState(null); // "resumo" | "equipes"
+  // Imprimir/PDF: monta o relatório, espera o React desenhar e chama a impressão do
+  // navegador — no celular ela oferece "Salvar como PDF". Funciona offline, com o
+  // que já está carregado na tela.
+  function imprimir(modo) {
+    setImpressao(modo);
+    setTimeout(() => {
+      document.body.classList.add("imprimindo-osdts");
+      const fim = () => {
+        document.body.classList.remove("imprimindo-osdts");
+        setImpressao(null);
+        window.removeEventListener("afterprint", fim);
+      };
+      window.addEventListener("afterprint", fim);
+      window.print();
+    }, 150);
+  }
   // Toque no número do topo: abre a lista correspondente e rola até ela.
   function irPara(id) {
     setAberto(a => ({
@@ -4699,6 +4731,118 @@ function TelaOSxDTS({
       }
     }, "Sem parecer."))));
   };
+
+  // ---------------------------------------------------------- relatório (impressão)
+  const fmtData = iso => iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) + "/" + iso.slice(0, 4) : "";
+  const doGrupo = e => {
+    const ex = exigem.filter(v => e == null || v.equipe === e);
+    const sem = ex.filter(v => !comDts(v) && !parecida(v));
+    const dif = ex.filter(v => !comDts(v) && parecida(v));
+    const ok = ex.filter(v => comDts(v));
+    const conf = visitas.filter(v => v.exige === "conferir" && (e == null || v.equipe === e) && !comDts(v) && !parecida(v));
+    return {
+      e,
+      n: ex.length,
+      sem,
+      dif,
+      ok,
+      conf,
+      p: ex.length ? Math.round(100 * (ok.length + dif.length) / ex.length) : null
+    };
+  };
+  const ordem = l => [...l].sort((a, b) => (a.data + a.equipe + a.os).localeCompare(b.data + b.equipe + b.os));
+  const trecho = t => {
+    t = String(t || "");
+    return t.length > 220 ? t.slice(0, 220) + "…" : t;
+  };
+  const horas = v => v.tempo_h != null ? Number(v.tempo_h).toFixed(1).replace(".", ",") + "h" : "";
+  function Cabecalho({
+    titulo
+  }) {
+    return /*#__PURE__*/React.createElement("div", {
+      style: {
+        borderBottom: "2px solid #185FA5",
+        paddingBottom: 6,
+        marginBottom: 8
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 15,
+        fontWeight: 700
+      }
+    }, "Construtora Axial \u2014 Controle OS \xD7 DTS", titulo ? " — " + titulo : ""), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 9.5,
+        color: "#444",
+        marginTop: 2
+      }
+    }, "Per\xEDodo: ", fmtData(de), " a ", fmtData(ate), info ? " · Dados da Iguá até " + fmtData(info.ultimaData) : "", " · Emitido em " + new Date().toLocaleString("pt-BR", {
+      dateStyle: "short",
+      timeStyle: "short"
+    })));
+  }
+  function Listas({
+    g,
+    comEquipe
+  }) {
+    return /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("h2", null, "OS sem DTS (", g.sem.length, ")"), g.sem.length === 0 ? /*#__PURE__*/React.createElement("p", null, "Nenhuma no per\xEDodo.") : /*#__PURE__*/React.createElement("table", null, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", null, "Data"), comEquipe && /*#__PURE__*/React.createElement("th", null, "Equipe"), /*#__PURE__*/React.createElement("th", null, "OS"), /*#__PURE__*/React.createElement("th", null, "Servi\xE7o"), /*#__PURE__*/React.createElement("th", null, "Bairro"), /*#__PURE__*/React.createElement("th", null, "Situa\xE7\xE3o"))), /*#__PURE__*/React.createElement("tbody", null, ordem(g.sem).map(v => /*#__PURE__*/React.createElement("tr", {
+      key: v.id_atividade
+    }, /*#__PURE__*/React.createElement("td", null, fmtDia(v.data)), comEquipe && /*#__PURE__*/React.createElement("td", null, v.equipe), /*#__PURE__*/React.createElement("td", null, v.os), /*#__PURE__*/React.createElement("td", null, curto(v.servico)), /*#__PURE__*/React.createElement("td", null, v.bairro), /*#__PURE__*/React.createElement("td", null, v.status === "concluído" ? "concluída" : /*#__PURE__*/React.createElement(React.Fragment, null, "continua outro dia", v.parecer ? /*#__PURE__*/React.createElement("div", {
+      style: {
+        color: "#555",
+        marginTop: 2
+      }
+    }, trecho(v.parecer)) : null)))))), g.dif.length > 0 && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("h2", null, "DTS com n\xFAmero diferente (", g.dif.length, ") \u2014 contam como cobertas"), /*#__PURE__*/React.createElement("table", null, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", null, "Data"), comEquipe && /*#__PURE__*/React.createElement("th", null, "Equipe"), /*#__PURE__*/React.createElement("th", null, "OS"), /*#__PURE__*/React.createElement("th", null, "Como a DTS foi lan\xE7ada"))), /*#__PURE__*/React.createElement("tbody", null, ordem(g.dif).map(v => /*#__PURE__*/React.createElement("tr", {
+      key: v.id_atividade
+    }, /*#__PURE__*/React.createElement("td", null, fmtDia(v.data)), comEquipe && /*#__PURE__*/React.createElement("td", null, v.equipe), /*#__PURE__*/React.createElement("td", null, v.os), /*#__PURE__*/React.createElement("td", null, parecida(v).como)))))), g.conf.length > 0 && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("h2", null, "A conferir (", g.conf.length, ")"), /*#__PURE__*/React.createElement("table", null, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", null, "Data"), comEquipe && /*#__PURE__*/React.createElement("th", null, "Equipe"), /*#__PURE__*/React.createElement("th", null, "OS"), /*#__PURE__*/React.createElement("th", null, "Tempo"), /*#__PURE__*/React.createElement("th", null, "Parecer da equipe"))), /*#__PURE__*/React.createElement("tbody", null, ordem(g.conf).map(v => /*#__PURE__*/React.createElement("tr", {
+      key: v.id_atividade
+    }, /*#__PURE__*/React.createElement("td", null, fmtDia(v.data)), comEquipe && /*#__PURE__*/React.createElement("td", null, v.equipe), /*#__PURE__*/React.createElement("td", null, v.os), /*#__PURE__*/React.createElement("td", null, horas(v)), /*#__PURE__*/React.createElement("td", null, trecho(v.parecer) || "—")))))));
+  }
+  const Regra = () => /*#__PURE__*/React.createElement("p", {
+    style: {
+      fontSize: 8.5,
+      color: "#555",
+      marginTop: 10
+    }
+  }, "Exige DTS: OS conclu\xEDda, e morador ausente quando o parecer diz que o servi\xE7o continua outro dia. N\xE3o exige: solicita\xE7\xE3o indevida, morador ausente com menos de 1h na OS e visita n\xE3o conclu\xEDda por chuva. Uma DTS por OS por dia. OS de retorno digitada sem o \u201CR\u201D conta normalmente.");
+  function Relatorio() {
+    const lista = equipe === "todas" ? equipes : [equipe];
+    if (impressao === "resumo") {
+      const grupos = lista.map(doGrupo).filter(g => g.n || g.conf.length);
+      const tot = doGrupo(equipe === "todas" ? null : equipe);
+      return /*#__PURE__*/React.createElement("div", {
+        className: "so-impressao"
+      }, /*#__PURE__*/React.createElement(Cabecalho, {
+        titulo: equipe === "todas" ? "resumo geral" : equipe
+      }), /*#__PURE__*/React.createElement("table", null, /*#__PURE__*/React.createElement("thead", null, /*#__PURE__*/React.createElement("tr", null, /*#__PURE__*/React.createElement("th", null, "Equipe"), /*#__PURE__*/React.createElement("th", null, "Exigem DTS"), /*#__PURE__*/React.createElement("th", null, "Com DTS"), /*#__PURE__*/React.createElement("th", null, "N\xFAmero diferente"), /*#__PURE__*/React.createElement("th", null, "Sem DTS"), /*#__PURE__*/React.createElement("th", null, "A conferir"), /*#__PURE__*/React.createElement("th", null, "Cobertura"))), /*#__PURE__*/React.createElement("tbody", null, grupos.map(g => /*#__PURE__*/React.createElement("tr", {
+        key: g.e
+      }, /*#__PURE__*/React.createElement("td", null, g.e), /*#__PURE__*/React.createElement("td", null, g.n), /*#__PURE__*/React.createElement("td", null, g.ok.length), /*#__PURE__*/React.createElement("td", null, g.dif.length), /*#__PURE__*/React.createElement("td", null, /*#__PURE__*/React.createElement("b", null, g.sem.length)), /*#__PURE__*/React.createElement("td", null, g.conf.length), /*#__PURE__*/React.createElement("td", null, /*#__PURE__*/React.createElement("b", null, g.p == null ? "–" : g.p + "%")))), equipe === "todas" && /*#__PURE__*/React.createElement("tr", {
+        style: {
+          fontWeight: 700
+        }
+      }, /*#__PURE__*/React.createElement("td", null, "Total"), /*#__PURE__*/React.createElement("td", null, tot.n), /*#__PURE__*/React.createElement("td", null, tot.ok.length), /*#__PURE__*/React.createElement("td", null, tot.dif.length), /*#__PURE__*/React.createElement("td", null, tot.sem.length), /*#__PURE__*/React.createElement("td", null, tot.conf.length), /*#__PURE__*/React.createElement("td", null, tot.p == null ? "–" : tot.p + "%")))), /*#__PURE__*/React.createElement(Listas, {
+        g: tot,
+        comEquipe: equipe === "todas"
+      }), /*#__PURE__*/React.createElement(Regra, null));
+    }
+    const grupos = lista.map(doGrupo).filter(g => g.n || g.conf.length);
+    return /*#__PURE__*/React.createElement("div", {
+      className: "so-impressao"
+    }, grupos.map((g, i) => /*#__PURE__*/React.createElement("div", {
+      key: g.e,
+      className: i ? "quebra" : ""
+    }, /*#__PURE__*/React.createElement(Cabecalho, {
+      titulo: g.e
+    }), /*#__PURE__*/React.createElement("p", {
+      style: {
+        fontSize: 11,
+        margin: "4px 0 8px"
+      }
+    }, /*#__PURE__*/React.createElement("b", null, g.p == null ? "–" : g.p + "%"), " de cobertura \xB7 ", g.n, " OS exigem DTS \xB7 ", g.ok.length, " com DTS", g.dif.length ? " · " + g.dif.length + " com número diferente" : "", " \xB7 ", /*#__PURE__*/React.createElement("b", null, g.sem.length, " sem DTS"), g.conf.length ? " · " + g.conf.length + " a conferir" : ""), /*#__PURE__*/React.createElement(Listas, {
+      g: g,
+      comEquipe: false
+    }), /*#__PURE__*/React.createElement(Regra, null))));
+  }
   return /*#__PURE__*/React.createElement("div", {
     style: {
       maxWidth: 760,
@@ -4707,7 +4851,7 @@ function TelaOSxDTS({
       background: "#fff",
       minHeight: "100vh"
     }
-  }, /*#__PURE__*/React.createElement("div", {
+  }, impressao && ReactDOM.createPortal(/*#__PURE__*/React.createElement(Relatorio, null), document.body), /*#__PURE__*/React.createElement("div", {
     className: "header",
     style: {
       borderRadius: 10
@@ -4822,7 +4966,28 @@ function TelaOSxDTS({
     rotulo: "a conferir",
     cor: conferir.length ? AMAR : "#999",
     ir: "conf"
-  })), equipe === "todas" && porEquipe.length > 0 && /*#__PURE__*/React.createElement("div", {
+  })), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8,
+      flexWrap: "wrap",
+      margin: "0 0 12px"
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    className: "btn btn-light",
+    style: {
+      flex: "1 1 150px",
+      margin: 0
+    },
+    onClick: () => imprimir("resumo")
+  }, "Imprimir / PDF \u2014 resumo", equipe === "todas" ? "" : " (" + equipe + ")"), /*#__PURE__*/React.createElement("button", {
+    className: "btn btn-light",
+    style: {
+      flex: "1 1 150px",
+      margin: 0
+    },
+    onClick: () => imprimir("equipes")
+  }, equipe === "todas" ? "Imprimir / PDF — equipe por equipe" : "Imprimir / PDF — página da " + equipe)), equipe === "todas" && porEquipe.length > 0 && /*#__PURE__*/React.createElement("div", {
     style: {
       border: "1px solid #e3e7eb",
       borderRadius: 10,
