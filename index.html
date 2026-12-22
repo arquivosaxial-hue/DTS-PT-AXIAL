@@ -81,7 +81,7 @@
   <script crossorigin="anonymous" integrity="sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z"
           src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
   <script crossorigin="anonymous" integrity="sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1"
-          src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+          src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
   <script crossorigin="anonymous" integrity="sha384-l8ah+VgaWtk1mvOe9VC+OirC6qHFF4yH7l7mKRidV9MSti3E9F463bMp6ZVN4kuC"
           src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.112.3"></script>
   <script crossorigin="anonymous" integrity="sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI"
@@ -160,7 +160,7 @@ const {
   useRef,
   useEffect
 } = React;
-const APP_VERSION = "V21";
+const APP_VERSION = "V22";
 
 // ===== CONFIG SUPABASE =====
 const SUPABASE_URL = "https://atbkjmvogkuekrcoevkn.supabase.co";
@@ -4264,6 +4264,624 @@ function Secao({
     }
   }, children));
 }
+
+// =====================================================================
+// OS × DTS (V22) — "existe OS executada sem DTS?"
+//
+// As visitas vêm do sistema da Iguá, coletadas todo dia por uma rotina no PC
+// do administrador e gravadas em `visitas_os` (banco/08-visitas-os.sql). A
+// coluna `exige` chega PRONTA: quem decide se a visita exige DTS é o script
+// do PC, porque a regra depende de ler o parecer da equipe ("voltaremos
+// amanhã" = morador ausente que continua outro dia). Esta tela só cruza.
+// Não reimplemente a regra aqui — duas cópias acabariam discordando.
+//
+// O cruzamento é por OS + DIA, não só por OS: o serviço grande que dura três
+// dias precisa de uma DTS por dia, e a de segunda não cobre a terça.
+// =====================================================================
+
+// O encarregado digita a OS de retorno sem o "R" (o sistema tem R5694534, a
+// DTS tem 5694534) — são o mesmo serviço. O desdobramento "/1" é OUTRA OS e
+// tem DTS própria, então ele fica.
+function chaveOS(s) {
+  return String(s || "").toUpperCase().replace(/\s+/g, "").replace(/REV\.?\d+$/, "").replace(/^R/, "");
+}
+// DTS com texto no lugar do número ("ETE barra") é obra que ainda não tinha OS
+// aberta — a Iguá às vezes só abre no fim do serviço. Não é erro do encarregado.
+function pareceOS(s) {
+  return /^\d{6,8}(\/\d+)?$/.test(chaveOS(s));
+}
+
+// Diferença de um caractere (troca, falta ou sobra) — para sugerir a OS certa
+// quando o número da DTS não bate com nada no dia ("205516" -> "5205516").
+function umaDiferenca(a, b) {
+  if (a === b || Math.abs(a.length - b.length) > 1) return false;
+  let i = 0,
+    j = 0,
+    dif = 0;
+  while (i < a.length && j < b.length) {
+    if (a[i] === b[j]) {
+      i++;
+      j++;
+      continue;
+    }
+    if (++dif > 1) return false;
+    if (a.length > b.length) i++;else if (b.length > a.length) j++;else {
+      i++;
+      j++;
+    }
+  }
+  return dif + (a.length - i) + (b.length - j) <= 1;
+}
+
+// O PostgREST devolve no máximo 1000 linhas por pedido; um período longo passa disso.
+async function lerTudo(montar) {
+  const out = [];
+  const passo = 1000;
+  for (let ini = 0;; ini += passo) {
+    const {
+      data,
+      error
+    } = await montar().range(ini, ini + passo - 1);
+    if (error) throw error;
+    out.push(...(data || []));
+    if (!data || data.length < passo) return out;
+  }
+}
+function fmtDia(iso) {
+  return iso ? iso.slice(8, 10) + "/" + iso.slice(5, 7) : "";
+}
+function TelaOSxDTS({
+  onVoltar
+}) {
+  const hoje = diaLocal();
+  const menos = n => diaLocal(Date.now() - n * 86400000);
+  const [de, setDe] = useState(menos(30));
+  const [ate, setAte] = useState(hoje);
+  const [equipe, setEquipe] = useState("todas");
+  const [visitas, setVisitas] = useState([]);
+  const [dts, setDts] = useState([]);
+  const [info, setInfo] = useState(null); // {ultimaData, atualizadoEm}
+  const [carregando, setCarregando] = useState(false);
+  const [erro, setErro] = useState("");
+  const [aberto, setAberto] = useState({
+    sem: true
+  });
+  async function carregar() {
+    setCarregando(true);
+    setErro("");
+    try {
+      const [vs, ds, ult] = await Promise.all([lerTudo(() => supa.from("visitas_os").select("id_atividade,os,equipe,data,status,motivo,exige,servico,bairro,tempo_h").gte("data", de).lte("data", ate).order("data", {
+        ascending: false
+      })), lerTudo(() => supa.from("dts").select("id,numero_os,numero_os_base,data_atividade,horario_emissao,pdf_path,atividade").is("excluido_em", null).gte("data_atividade", de).lte("data_atividade", ate).order("data_atividade", {
+        ascending: false
+      })), supa.from("visitas_os").select("data,atualizado_em").order("data", {
+        ascending: false
+      }).limit(1)]);
+      if (ult.error) throw ult.error;
+      setVisitas(vs);
+      setDts(ds);
+      const u = (ult.data || [])[0];
+      setInfo(u ? {
+        ultimaData: u.data,
+        atualizadoEm: u.atualizado_em
+      } : null);
+    } catch (e) {
+      setErro("Não foi possível carregar: " + e.message);
+    } finally {
+      setCarregando(false);
+    }
+  }
+  useEffect(() => {
+    carregar();
+  }, [de, ate]);
+
+  // ---------------------------------------------------------- cruzamento
+  const dtsPorChave = {};
+  dts.forEach(d => {
+    const k = chaveOS(d.numero_os_base || d.numero_os) + "|" + d.data_atividade;
+    (dtsPorChave[k] = dtsPorChave[k] || []).push(d);
+  });
+  const visitasPorChave = {},
+    osPorDia = {};
+  visitas.forEach(v => {
+    const k = chaveOS(v.os) + "|" + v.data;
+    (visitasPorChave[k] = visitasPorChave[k] || []).push(v);
+    (osPorDia[v.data] = osPorDia[v.data] || []).push(v);
+  });
+  // Só quem tem visita que exige (ou pede conferência) vira botão: a pasta "AXIAL - ÁGUA"
+  // aparece na coleta com OS cancelada e não é equipe.
+  const equipes = [...new Set(visitas.filter(v => v.exige === "exige" || v.exige === "conferir").map(v => v.equipe))].sort();
+  const daEquipe = v => equipe === "todas" || v.equipe === equipe;
+  const comDts = v => dtsPorChave[chaveOS(v.os) + "|" + v.data] || null;
+  const exigem = visitas.filter(v => v.exige === "exige");
+  const semDts = exigem.filter(v => daEquipe(v) && !comDts(v));
+  const cobertas = exigem.filter(v => daEquipe(v) && comDts(v));
+  const conferir = visitas.filter(v => v.exige === "conferir" && daEquipe(v) && !comDts(v));
+  const totalExige = semDts.length + cobertas.length;
+  const pct = totalExige ? Math.round(100 * cobertas.length / totalExige) : null;
+  const porEquipe = equipes.map(e => {
+    const ex = exigem.filter(v => v.equipe === e);
+    const ok = ex.filter(v => comDts(v)).length;
+    return {
+      e,
+      n: ex.length,
+      ok,
+      p: ex.length ? Math.round(100 * ok / ex.length) : null
+    };
+  }).filter(x => x.n > 0).sort((a, b) => (a.p ?? 101) - (b.p ?? 101));
+
+  // DTS sem visita no mesmo dia. Só até o último dia coletado da Iguá: a DTS de
+  // hoje ainda não tem com quem cruzar e não pode aparecer como problema.
+  const limite = info ? info.ultimaData : "";
+  const dtsSoltas = dts.filter(d => d.data_atividade <= limite && !visitasPorChave[chaveOS(d.numero_os_base || d.numero_os) + "|" + d.data_atividade]);
+  const obraSemOS = dtsSoltas.filter(d => !pareceOS(d.numero_os_base || d.numero_os));
+  const numeroSemVisita = dtsSoltas.filter(d => pareceOS(d.numero_os_base || d.numero_os)).map(d => {
+    const k = chaveOS(d.numero_os_base || d.numero_os);
+    // Dois erros comuns: um dígito trocado, e o "/1" do desdobramento posto (ou
+    // esquecido) na OS errada — 5732213/1 na DTS, 5732213 no sistema.
+    const semBarra = x => x.replace(/\/\d+$/, "");
+    const s = (osPorDia[d.data_atividade] || []).find(v => !comDts(v) && (umaDiferenca(k, chaveOS(v.os)) || semBarra(k) === semBarra(chaveOS(v.os))));
+    return {
+      ...d,
+      sugestao: s || null
+    };
+  });
+  const duplicadas = Object.values(dtsPorChave).filter(l => l.length > 1);
+  async function abrirPdf(d) {
+    if (!d.pdf_path) {
+      alert("Esta DTS não tem PDF salvo.");
+      return;
+    }
+    // Abre a aba ANTES do await: no celular, janela aberta depois de uma espera
+    // é tratada como pop-up e bloqueada.
+    const w = window.open("", "_blank");
+    try {
+      const {
+        data,
+        error
+      } = await supa.storage.from("dts-pdfs").download(d.pdf_path);
+      if (error) throw error;
+      const url = URL.createObjectURL(data);
+      if (w) w.location.href = url;else window.open(url, "_blank");
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    } catch (e) {
+      if (w) w.close();
+      alert("Erro ao abrir: " + e.message);
+    }
+  }
+
+  // ---------------------------------------------------------- desenho
+  const VERM = "#A32D2D",
+    AMAR = "#BA7517",
+    VERDE = "#2E7D32",
+    AZUL = "#185FA5";
+  const corPct = p => p == null ? "#999" : p >= 90 ? VERDE : p >= 70 ? AMAR : VERM;
+  const pill = ativo => ({
+    padding: "6px 12px",
+    borderRadius: 20,
+    fontSize: 12.5,
+    fontWeight: 600,
+    cursor: "pointer",
+    border: "1px solid " + (ativo ? AZUL : "#ccd2d8"),
+    background: ativo ? AZUL : "#fff",
+    color: ativo ? "#fff" : "#44505c"
+  });
+  const curto = s => String(s || "").replace(/^\d+\s*-\s*/, "").slice(0, 60);
+  function Kpi({
+    valor,
+    rotulo,
+    cor
+  }) {
+    return /*#__PURE__*/React.createElement("div", {
+      style: {
+        flex: "1 1 120px",
+        border: "1px solid #e3e7eb",
+        borderRadius: 10,
+        padding: "10px 12px"
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 24,
+        fontWeight: 700,
+        color: cor || "#222",
+        lineHeight: 1.1
+      }
+    }, valor), /*#__PURE__*/React.createElement("div", {
+      style: {
+        fontSize: 11.5,
+        color: "#777",
+        marginTop: 3
+      }
+    }, rotulo));
+  }
+  function Bloco({
+    id,
+    titulo,
+    qtd,
+    cor,
+    nota,
+    children
+  }) {
+    const ab = !!aberto[id];
+    return /*#__PURE__*/React.createElement("div", {
+      style: {
+        border: "1px solid #e3e7eb",
+        borderRadius: 10,
+        margin: "12px 0",
+        overflow: "hidden"
+      }
+    }, /*#__PURE__*/React.createElement("div", {
+      onClick: () => setAberto(a => ({
+        ...a,
+        [id]: !a[id]
+      })),
+      style: {
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        padding: "11px 13px",
+        cursor: "pointer",
+        background: "#fafbfc"
+      }
+    }, /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontWeight: 700,
+        fontSize: 14,
+        color: cor || "#333"
+      }
+    }, titulo), /*#__PURE__*/React.createElement("span", {
+      style: {
+        fontSize: 13,
+        color: "#777"
+      }
+    }, /*#__PURE__*/React.createElement("b", {
+      style: {
+        color: cor || "#333"
+      }
+    }, qtd), " ", ab ? "▲" : "▼")), ab && /*#__PURE__*/React.createElement("div", {
+      style: {
+        padding: "4px 13px 10px"
+      }
+    }, nota && /*#__PURE__*/React.createElement("p", {
+      style: {
+        fontSize: 12,
+        color: "#777",
+        margin: "6px 0 8px",
+        lineHeight: 1.45
+      }
+    }, nota), children));
+  }
+  const Linha = ({
+    v,
+    extra
+  }) => /*#__PURE__*/React.createElement("div", {
+    style: {
+      padding: "8px 0",
+      borderTop: "1px solid #f0f2f4",
+      fontSize: 13,
+      lineHeight: 1.4
+    }
+  }, /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("b", null, fmtDia(v.data)), " \xB7 ", v.equipe, " \xB7 OS ", /*#__PURE__*/React.createElement("b", null, v.os)), /*#__PURE__*/React.createElement("div", {
+    style: {
+      color: "#555"
+    }
+  }, curto(v.servico), v.bairro ? " — " + v.bairro : ""), extra && /*#__PURE__*/React.createElement("div", {
+    style: {
+      color: "#777",
+      fontSize: 12
+    }
+  }, extra));
+  return /*#__PURE__*/React.createElement("div", {
+    style: {
+      maxWidth: 760,
+      margin: "0 auto",
+      padding: 16,
+      background: "#fff",
+      minHeight: "100vh"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    className: "header",
+    style: {
+      borderRadius: 10
+    }
+  }, /*#__PURE__*/React.createElement("h1", null, "OS \xD7 DTS"), /*#__PURE__*/React.createElement("p", null, "OS executadas que deveriam ter DTS")), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 6,
+      flexWrap: "wrap",
+      margin: "14px 0 8px"
+    }
+  }, [["7 dias", () => {
+    setDe(menos(7));
+    setAte(hoje);
+  }], ["30 dias", () => {
+    setDe(menos(30));
+    setAte(hoje);
+  }], ["Este mês", () => {
+    setDe(hoje.slice(0, 8) + "01");
+    setAte(hoje);
+  }], ["Mês passado", () => {
+    const d = new Date();
+    const p = new Date(d.getFullYear(), d.getMonth() - 1, 1);
+    const f = new Date(d.getFullYear(), d.getMonth(), 0);
+    setDe(diaLocal(p));
+    setAte(diaLocal(f));
+  }]].map(([r, fn]) => /*#__PURE__*/React.createElement("a", {
+    key: r,
+    onClick: fn,
+    style: pill(false)
+  }, r))), /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8,
+      alignItems: "center",
+      flexWrap: "wrap",
+      fontSize: 13
+    }
+  }, /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    value: de,
+    onChange: e => e.target.value && setDe(e.target.value),
+    style: {
+      padding: 6,
+      width: "auto",
+      flex: "1 1 130px",
+      margin: 0
+    }
+  }), "at\xE9", /*#__PURE__*/React.createElement("input", {
+    type: "date",
+    value: ate,
+    onChange: e => e.target.value && setAte(e.target.value),
+    style: {
+      padding: 6,
+      width: "auto",
+      flex: "1 1 130px",
+      margin: 0
+    }
+  })), equipes.length > 0 && /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 6,
+      flexWrap: "wrap",
+      margin: "10px 0"
+    }
+  }, ["todas", ...equipes].map(e => /*#__PURE__*/React.createElement("a", {
+    key: e,
+    onClick: () => setEquipe(e),
+    style: pill(equipe === e)
+  }, e === "todas" ? "Todas" : e))), /*#__PURE__*/React.createElement("p", {
+    style: {
+      fontSize: 11.5,
+      color: "#999",
+      margin: "6px 0 0"
+    }
+  }, info ? /*#__PURE__*/React.createElement(React.Fragment, null, "Dados da Igu\xE1 at\xE9 ", /*#__PURE__*/React.createElement("b", null, fmtDia(info.ultimaData)), " \xB7 enviados em ", new Date(info.atualizadoEm).toLocaleString("pt-BR", {
+    dateStyle: "short",
+    timeStyle: "short"
+  }), ". O dia de hoje entra na coleta de amanh\xE3.") : "Ainda não chegou nenhuma visita da Iguá."), erro && /*#__PURE__*/React.createElement("p", {
+    style: {
+      color: VERM,
+      fontSize: 13,
+      background: "#FDEDED",
+      border: "1px solid #F0C2C2",
+      borderRadius: 8,
+      padding: "9px 11px"
+    }
+  }, erro), carregando && /*#__PURE__*/React.createElement("p", {
+    style: {
+      fontSize: 13,
+      color: "#777"
+    }
+  }, "Carregando\u2026"), !carregando && !erro && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("div", {
+    style: {
+      display: "flex",
+      gap: 8,
+      flexWrap: "wrap",
+      margin: "12px 0"
+    }
+  }, /*#__PURE__*/React.createElement(Kpi, {
+    valor: pct == null ? "–" : pct + "%",
+    rotulo: "das OS que exigem DTS t\xEAm DTS",
+    cor: corPct(pct)
+  }), /*#__PURE__*/React.createElement(Kpi, {
+    valor: semDts.length,
+    rotulo: "OS sem DTS",
+    cor: semDts.length ? VERM : VERDE
+  }), /*#__PURE__*/React.createElement(Kpi, {
+    valor: conferir.length,
+    rotulo: "a conferir",
+    cor: conferir.length ? AMAR : "#999"
+  })), equipe === "todas" && porEquipe.length > 0 && /*#__PURE__*/React.createElement("div", {
+    style: {
+      border: "1px solid #e3e7eb",
+      borderRadius: 10,
+      padding: "10px 13px"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      fontSize: 11,
+      fontWeight: 700,
+      letterSpacing: .8,
+      color: "#8a95a1",
+      textTransform: "uppercase",
+      marginBottom: 6
+    }
+  }, "Por equipe"), porEquipe.map(x => /*#__PURE__*/React.createElement("div", {
+    key: x.e,
+    onClick: () => setEquipe(x.e),
+    style: {
+      display: "flex",
+      alignItems: "center",
+      gap: 8,
+      padding: "4px 0",
+      cursor: "pointer"
+    }
+  }, /*#__PURE__*/React.createElement("span", {
+    style: {
+      width: 70,
+      fontSize: 12.5,
+      fontWeight: 600
+    }
+  }, x.e), /*#__PURE__*/React.createElement("div", {
+    style: {
+      flex: 1,
+      background: "#f0f2f4",
+      borderRadius: 4,
+      height: 12,
+      overflow: "hidden"
+    }
+  }, /*#__PURE__*/React.createElement("div", {
+    style: {
+      width: (x.p || 0) + "%",
+      height: "100%",
+      background: corPct(x.p)
+    }
+  })), /*#__PURE__*/React.createElement("span", {
+    style: {
+      width: 88,
+      fontSize: 12,
+      textAlign: "right",
+      color: "#555"
+    }
+  }, /*#__PURE__*/React.createElement("b", {
+    style: {
+      color: corPct(x.p)
+    }
+  }, x.p, "%"), " ", x.ok, "/", x.n)))), /*#__PURE__*/React.createElement(Bloco, {
+    id: "sem",
+    titulo: "OS sem DTS",
+    qtd: semDts.length,
+    cor: VERM,
+    nota: "Conclu\xEDdas, ou morador ausente em que o parecer diz que o servi\xE7o continua outro dia \u2014 e nenhuma DTS com essa OS nesse dia."
+  }, semDts.length === 0 ? /*#__PURE__*/React.createElement("p", {
+    style: {
+      fontSize: 13,
+      color: VERDE
+    }
+  }, "Nenhuma no per\xEDodo.") : semDts.map(v => /*#__PURE__*/React.createElement(Linha, {
+    key: v.id_atividade,
+    v: v,
+    extra: v.status === "concluído" ? "concluída" : "morador ausente — serviço continua outro dia"
+  }))), /*#__PURE__*/React.createElement(Bloco, {
+    id: "conf",
+    titulo: "A conferir",
+    qtd: conferir.length,
+    cor: AMAR,
+    nota: "Morador ausente sem frase de continuidade no parecer, mas a equipe ficou 1h ou mais na OS. Pode ter come\xE7ado o servi\xE7o (e precisaria de DTS) ou s\xF3 esquecido de fechar a OS."
+  }, conferir.length === 0 ? /*#__PURE__*/React.createElement("p", {
+    style: {
+      fontSize: 13,
+      color: "#777"
+    }
+  }, "Nada a conferir.") : conferir.map(v => /*#__PURE__*/React.createElement(Linha, {
+    key: v.id_atividade,
+    v: v,
+    extra: (v.tempo_h != null ? Number(v.tempo_h).toFixed(1).replace(".", ",") + "h na OS · " : "") + (v.motivo || "")
+  }))), /*#__PURE__*/React.createElement(Bloco, {
+    id: "com",
+    titulo: "OS com DTS",
+    qtd: cobertas.length,
+    cor: VERDE,
+    nota: "Toque em \u201Cver DTS\u201D para abrir o PDF."
+  }, cobertas.map(v => /*#__PURE__*/React.createElement(Linha, {
+    key: v.id_atividade,
+    v: v,
+    extra: /*#__PURE__*/React.createElement(React.Fragment, null, comDts(v).map(d => /*#__PURE__*/React.createElement("a", {
+      key: d.id,
+      onClick: () => abrirPdf(d),
+      style: {
+        color: AZUL,
+        cursor: "pointer",
+        marginRight: 12,
+        fontWeight: 600
+      }
+    }, "ver DTS", d.horario_emissao ? " (" + String(d.horario_emissao).slice(0, 5) + ")" : "")))
+  }))), equipe === "todas" && /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement(Bloco, {
+    id: "solta",
+    titulo: "DTS com OS que n\xE3o bate",
+    qtd: numeroSemVisita.length,
+    cor: "#555",
+    nota: "O n\xFAmero da DTS n\xE3o aparece em nenhuma visita das equipes nesse dia. Quase sempre \xE9 digita\xE7\xE3o \u2014 quando h\xE1 uma OS do mesmo dia com um d\xEDgito de diferen\xE7a, ela \xE9 sugerida. N\xE3o conta contra ningu\xE9m, mas a OS certa pode estar aparecendo l\xE1 em cima como \u201Csem DTS\u201D."
+  }, numeroSemVisita.map(d => /*#__PURE__*/React.createElement("div", {
+    key: d.id,
+    style: {
+      padding: "8px 0",
+      borderTop: "1px solid #f0f2f4",
+      fontSize: 13
+    }
+  }, /*#__PURE__*/React.createElement("b", null, fmtDia(d.data_atividade)), " \xB7 DTS com OS ", /*#__PURE__*/React.createElement("b", null, d.numero_os_base || d.numero_os), d.sugestao && /*#__PURE__*/React.createElement("div", {
+    style: {
+      color: AMAR,
+      fontSize: 12
+    }
+  }, "talvez seja a OS ", d.sugestao.os, " (", d.sugestao.equipe, ")"), /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("a", {
+    onClick: () => abrirPdf(d),
+    style: {
+      color: AZUL,
+      cursor: "pointer",
+      fontSize: 12,
+      fontWeight: 600
+    }
+  }, "ver DTS"))))), /*#__PURE__*/React.createElement(Bloco, {
+    id: "obra",
+    titulo: "DTS de obra sem OS",
+    qtd: obraSemOS.length,
+    cor: "#555",
+    nota: "DTS com texto no lugar do n\xFAmero da OS \u2014 obra em que a Igu\xE1 s\xF3 abriu a OS no fim (ex.: ETE Barra). Fica registrado; n\xE3o \xE9 erro."
+  }, obraSemOS.map(d => /*#__PURE__*/React.createElement("div", {
+    key: d.id,
+    style: {
+      padding: "6px 0",
+      borderTop: "1px solid #f0f2f4",
+      fontSize: 13
+    }
+  }, /*#__PURE__*/React.createElement("b", null, fmtDia(d.data_atividade)), " \xB7 ", d.numero_os_base || d.numero_os, " ", /*#__PURE__*/React.createElement("a", {
+    onClick: () => abrirPdf(d),
+    style: {
+      color: AZUL,
+      cursor: "pointer",
+      fontSize: 12,
+      fontWeight: 600
+    }
+  }, "ver DTS")))), /*#__PURE__*/React.createElement(Bloco, {
+    id: "dup",
+    titulo: "DTS repetidas",
+    qtd: duplicadas.length,
+    cor: "#555",
+    nota: "Mais de uma DTS para a mesma OS no mesmo dia. N\xE3o pesa contra ningu\xE9m \u2014 \xE0s vezes \xE9 a DTS refeita porque algo mudou."
+  }, duplicadas.map(l => /*#__PURE__*/React.createElement("div", {
+    key: l[0].id,
+    style: {
+      padding: "6px 0",
+      borderTop: "1px solid #f0f2f4",
+      fontSize: 13
+    }
+  }, /*#__PURE__*/React.createElement("b", null, fmtDia(l[0].data_atividade)), " \xB7 OS ", l[0].numero_os_base || l[0].numero_os, " \xB7 ", l.length, " DTS", " ", l.map((d, i) => /*#__PURE__*/React.createElement("a", {
+    key: d.id,
+    onClick: () => abrirPdf(d),
+    style: {
+      color: AZUL,
+      cursor: "pointer",
+      fontSize: 12,
+      fontWeight: 600,
+      marginRight: 8
+    }
+  }, i + 1, "\xAA"))))))), /*#__PURE__*/React.createElement("p", {
+    style: {
+      fontSize: 11.5,
+      color: "#999",
+      lineHeight: 1.5,
+      marginTop: 16
+    }
+  }, "Exige DTS: OS conclu\xEDda, e morador ausente quando o parecer diz que o servi\xE7o continua outro dia. N\xE3o exige: solicita\xE7\xE3o indevida e morador ausente com menos de 1h na OS (carro em cima, im\xF3vel fechado). A DTS digitada sem o \u201CR\u201D da OS de retorno conta normalmente."), /*#__PURE__*/React.createElement("div", {
+    style: {
+      margin: "16px 0 30px"
+    }
+  }, /*#__PURE__*/React.createElement("button", {
+    className: "btn btn-light",
+    onClick: onVoltar
+  }, "\u2190 Voltar ao painel")));
+}
 function PainelAdm({
   onVoltar,
   cfg = CFG_DTS
@@ -4550,6 +5168,7 @@ function PainelAdm({
   const [colabFiltro, setColabFiltro] = useState("");
   const [ativFiltro, setAtivFiltro] = useState("");
   const [verEfetivo, setVerEfetivo] = useState(false);
+  const [verOS, setVerOS] = useState(false);
   const [equipeAberta, setEquipeAberta] = useState(null); // id do documento expandido
   const [lista, setLista] = useState([]);
   const [carregando, setCarregando] = useState(false);
@@ -5691,6 +6310,9 @@ function PainelAdm({
   if (verEfetivo) return /*#__PURE__*/React.createElement(TelaEfetivo, {
     onVoltar: () => setVerEfetivo(false)
   });
+  if (verOS) return /*#__PURE__*/React.createElement(TelaOSxDTS, {
+    onVoltar: () => setVerOS(false)
+  });
   return /*#__PURE__*/React.createElement("div", {
     style: {
       maxWidth: 760,
@@ -5742,7 +6364,7 @@ function PainelAdm({
       flexWrap: "wrap",
       alignItems: "center"
     }
-  }, [["efetivo", () => setVerEfetivo(true)], ["alterar senha", () => {
+  }, [...(cfg.tabela === "dts" ? [["OS × DTS", () => setVerOS(true)]] : []), ["efetivo", () => setVerEfetivo(true)], ["alterar senha", () => {
     setTrocando(v => !v);
     setMsgSenha("");
   }], ["sair", sair]].map(([rot, fn]) => /*#__PURE__*/React.createElement("a", {
