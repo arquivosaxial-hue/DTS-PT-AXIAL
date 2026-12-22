@@ -81,7 +81,7 @@
   <script crossorigin="anonymous" integrity="sha384-DGyLxAyjq0f9SPpVevD6IgztCFlnMF6oW/XQGmfe+IsZ8TqEiDrcHkMLKI6fiB/Z"
           src="https://unpkg.com/react@18.3.1/umd/react.production.min.js"></script>
   <script crossorigin="anonymous" integrity="sha384-gTGxhz21lVGYNMcdJOyq01Edg0jhn/c22nsx0kyqP0TxaV5WVdsSH1fSDUf5YJj1"
-          src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
+          src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.production.min.js"></script>
   <script crossorigin="anonymous" integrity="sha384-l8ah+VgaWtk1mvOe9VC+OirC6qHFF4yH7l7mKRidV9MSti3E9F463bMp6ZVN4kuC"
           src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.112.3"></script>
   <script crossorigin="anonymous" integrity="sha384-weMABwrltA6jWR8DDe9Jp5blk+tZQh7ugpCsF3JwSA53WZM9/14PjS5LAJNHNjAI"
@@ -160,7 +160,7 @@ const {
   useRef,
   useEffect
 } = React;
-const APP_VERSION = "V23";
+const APP_VERSION = "V24";
 
 // ===== CONFIG SUPABASE =====
 const SUPABASE_URL = "https://atbkjmvogkuekrcoevkn.supabase.co";
@@ -4367,7 +4367,7 @@ function TelaOSxDTS({
     try {
       const [vs, ds, ult] = await Promise.all([lerTudo(() => supa.from("visitas_os").select("id_atividade,os,equipe,data,status,motivo,exige,servico,bairro,tempo_h,parecer").gte("data", de).lte("data", ate).order("data", {
         ascending: false
-      })), lerTudo(() => supa.from("dts").select("id,numero_os,numero_os_base,data_atividade,horario_emissao,pdf_path,atividade").is("excluido_em", null).gte("data_atividade", de).lte("data_atividade", ate).order("data_atividade", {
+      })), lerTudo(() => supa.from("dts").select("id,numero_os,numero_os_base,data_atividade,horario_emissao,pdf_path,atividade,localizacao,lider_frente").is("excluido_em", null).gte("data_atividade", de).lte("data_atividade", ate).order("data_atividade", {
         ascending: false
       })), supa.from("visitas_os").select("data,atualizado_em").order("data", {
         ascending: false
@@ -4408,15 +4408,78 @@ function TelaOSxDTS({
   const equipes = [...new Set(visitas.filter(v => v.exige === "exige" || v.exige === "conferir").map(v => v.equipe))].sort();
   const daEquipe = v => equipe === "todas" || v.equipe === equipe;
   const comDts = v => dtsPorChave[chaveOS(v.os) + "|" + v.data] || null;
+
+  // DTS feita, mas com o número errado. Os três casos achados na conferência de
+  // 22/12/2026 (nov–dez), em ordem de certeza:
+  //  1. OS desdobrada: a equipe faz a OS e a /1 no mesmo dia (reaterro + calçada) e
+  //     lança a DTS com o número de uma só — 5732213/1 na DTS, 5732213 no sistema;
+  //  2. um dígito a mais, a menos ou trocado (205516 no lugar de 5205516);
+  //  3. endereço digitado no campo da OS ("Endereço Rua BOM...") no mesmo bairro.
+  // Não é "OS sem DTS": a DTS existe. Vai para um bloco próprio, para quem cobra
+  // ver que é numeração, não falta de documento.
+  const semAcento = x => String(x || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toUpperCase().trim();
+  const dtsPorDia = {};
+  dts.forEach(d => {
+    (dtsPorDia[d.data_atividade] = dtsPorDia[d.data_atividade] || []).push(d);
+  });
+  const numDts = d => d.numero_os_base || d.numero_os;
+  // Equipe de uma DTS sem número: a das outras DTS que o mesmo líder fez naquele dia
+  // e que bateram com visita. Sem isso, uma DTS da 716T "cobriria" OS da 844T só
+  // por ser no mesmo bairro.
+  const equipeDoLider = d => {
+    const l = semAcento(d.lider_frente);
+    if (!l) return null;
+    for (const x of dtsPorDia[d.data_atividade] || []) {
+      if (x === d || semAcento(x.lider_frente) !== l) continue;
+      const vs = visitasPorChave[chaveOS(numDts(x)) + "|" + x.data_atividade];
+      if (vs && vs.length) return vs[0].equipe;
+    }
+    return null;
+  };
+  const parecidas = {},
+    usadas = new Set(); // cada DTS sem número cobre uma OS só
+  function parecida(v) {
+    if (v.id_atividade in parecidas) return parecidas[v.id_atividade];
+    const k = chaveOS(v.os),
+      base = k.replace(/\/\d+$/, ""),
+      doDia = dtsPorDia[v.data] || [];
+    let r = null,
+      d;
+    if (d = doDia.find(x => {
+      const dk = chaveOS(numDts(x));
+      return dk !== k && dk.replace(/\/\d+$/, "") === base;
+    })) r = {
+      d,
+      como: "OS desdobrada: a DTS foi lançada como " + numDts(d)
+    };else if (d = doDia.find(x => {
+      const dk = chaveOS(numDts(x));
+      return pareceOS(dk) && umaDiferenca(k, dk) && !visitasPorChave[dk + "|" + v.data];
+    })) r = {
+      d,
+      como: "um dígito diferente: a DTS foi lançada como " + numDts(d)
+    };else if (semAcento(v.bairro) && (d = doDia.find(x => !usadas.has(x.id) && !pareceOS(numDts(x)) && semAcento(x.localizacao).includes(semAcento(v.bairro)) && [null, v.equipe].includes(equipeDoLider(x))))) {
+      usadas.add(d.id);
+      r = {
+        d,
+        como: "provável: DTS sem número da OS, no mesmo bairro (“" + numDts(d) + "”)"
+      };
+    }
+    return parecidas[v.id_atividade] = r;
+  }
+  // Ordem fixa para a distribuição das DTS sem número não depender do filtro da tela.
+  [...visitas].filter(v => v.exige === "exige" || v.exige === "conferir").sort((a, b) => (a.data + a.equipe + a.os).localeCompare(b.data + b.equipe + b.os)).forEach(v => {
+    if (!comDts(v)) parecida(v);
+  });
   const exigem = visitas.filter(v => v.exige === "exige");
-  const semDts = exigem.filter(v => daEquipe(v) && !comDts(v));
+  const semDts = exigem.filter(v => daEquipe(v) && !comDts(v) && !parecida(v));
+  const numDif = exigem.filter(v => daEquipe(v) && !comDts(v) && parecida(v));
   const cobertas = exigem.filter(v => daEquipe(v) && comDts(v));
-  const conferir = visitas.filter(v => v.exige === "conferir" && daEquipe(v) && !comDts(v));
-  const totalExige = semDts.length + cobertas.length;
-  const pct = totalExige ? Math.round(100 * cobertas.length / totalExige) : null;
+  const conferir = visitas.filter(v => v.exige === "conferir" && daEquipe(v) && !comDts(v) && !parecida(v));
+  const totalExige = semDts.length + numDif.length + cobertas.length;
+  const pct = totalExige ? Math.round(100 * (cobertas.length + numDif.length) / totalExige) : null;
   const porEquipe = equipes.map(e => {
     const ex = exigem.filter(v => v.equipe === e);
-    const ok = ex.filter(v => comDts(v)).length;
+    const ok = ex.filter(v => comDts(v) || parecida(v)).length;
     return {
       e,
       n: ex.length,
@@ -4846,6 +4909,31 @@ function TelaOSxDTS({
     v: v,
     extra: (v.tempo_h != null ? Number(v.tempo_h).toFixed(1).replace(".", ",") + "h na OS · " : "") + (v.motivo || "")
   }))), /*#__PURE__*/React.createElement(Bloco, {
+    id: "dif",
+    titulo: "DTS com n\xFAmero diferente",
+    qtd: numDif.length,
+    cor: AMAR,
+    nota: "A equipe fez a DTS, mas lan\xE7ou outro n\xFAmero. Conta como coberta; vale avisar o encarregado para acertar o n\xFAmero da pr\xF3xima vez."
+  }, numDif.length === 0 ? /*#__PURE__*/React.createElement("p", {
+    style: {
+      fontSize: 13,
+      color: "#777"
+    }
+  }, "Nenhuma.") : numDif.map(v => {
+    const pr = parecida(v);
+    return /*#__PURE__*/React.createElement(Linha, {
+      key: v.id_atividade,
+      v: v,
+      extra: /*#__PURE__*/React.createElement(React.Fragment, null, pr.como, " \xB7 ", /*#__PURE__*/React.createElement("a", {
+        onClick: () => abrirPdf(pr.d),
+        style: {
+          color: AZUL,
+          cursor: "pointer",
+          fontWeight: 600
+        }
+      }, "ver DTS"))
+    });
+  })), /*#__PURE__*/React.createElement(Bloco, {
     id: "com",
     titulo: "OS com DTS",
     qtd: cobertas.length,

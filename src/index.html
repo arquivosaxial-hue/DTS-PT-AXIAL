@@ -153,7 +153,7 @@
 
   <script type="text/babel">
     const { useState, useRef, useEffect } = React;
-    const APP_VERSION = "V23";
+    const APP_VERSION = "V24";
 
     // ===== CONFIG SUPABASE =====
     const SUPABASE_URL = "https://atbkjmvogkuekrcoevkn.supabase.co";
@@ -2509,7 +2509,7 @@
               .select("id_atividade,os,equipe,data,status,motivo,exige,servico,bairro,tempo_h,parecer")
               .gte("data",de).lte("data",ate).order("data",{ascending:false})),
             lerTudo(()=>supa.from("dts")
-              .select("id,numero_os,numero_os_base,data_atividade,horario_emissao,pdf_path,atividade")
+              .select("id,numero_os,numero_os_base,data_atividade,horario_emissao,pdf_path,atividade,localizacao,lider_frente")
               .is("excluido_em",null).gte("data_atividade",de).lte("data_atividade",ate)
               .order("data_atividade",{ascending:false})),
             supa.from("visitas_os").select("data,atualizado_em").order("data",{ascending:false}).limit(1)
@@ -2541,16 +2541,64 @@
       const daEquipe=v=>equipe==="todas" || v.equipe===equipe;
       const comDts=v=>dtsPorChave[chaveOS(v.os)+"|"+v.data]||null;
 
+      // DTS feita, mas com o número errado. Os três casos achados na conferência de
+      // 22/12/2026 (nov–dez), em ordem de certeza:
+      //  1. OS desdobrada: a equipe faz a OS e a /1 no mesmo dia (reaterro + calçada) e
+      //     lança a DTS com o número de uma só — 5732213/1 na DTS, 5732213 no sistema;
+      //  2. um dígito a mais, a menos ou trocado (205516 no lugar de 5205516);
+      //  3. endereço digitado no campo da OS ("Endereço Rua BOM...") no mesmo bairro.
+      // Não é "OS sem DTS": a DTS existe. Vai para um bloco próprio, para quem cobra
+      // ver que é numeração, não falta de documento.
+      const semAcento=x=>String(x||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toUpperCase().trim();
+      const dtsPorDia={};
+      dts.forEach(d=>{ (dtsPorDia[d.data_atividade]=dtsPorDia[d.data_atividade]||[]).push(d); });
+      const numDts=d=>d.numero_os_base||d.numero_os;
+      // Equipe de uma DTS sem número: a das outras DTS que o mesmo líder fez naquele dia
+      // e que bateram com visita. Sem isso, uma DTS da 716T "cobriria" OS da 844T só
+      // por ser no mesmo bairro.
+      const equipeDoLider=d=>{
+        const l=semAcento(d.lider_frente); if(!l) return null;
+        for(const x of (dtsPorDia[d.data_atividade]||[])){
+          if(x===d || semAcento(x.lider_frente)!==l) continue;
+          const vs=visitasPorChave[chaveOS(numDts(x))+"|"+x.data_atividade];
+          if(vs && vs.length) return vs[0].equipe;
+        }
+        return null;
+      };
+      const parecidas={}, usadas=new Set();  // cada DTS sem número cobre uma OS só
+      function parecida(v){
+        if(v.id_atividade in parecidas) return parecidas[v.id_atividade];
+        const k=chaveOS(v.os), base=k.replace(/\/\d+$/,""), doDia=dtsPorDia[v.data]||[];
+        let r=null, d;
+        if((d=doDia.find(x=>{ const dk=chaveOS(numDts(x)); return dk!==k && dk.replace(/\/\d+$/,"")===base; })))
+          r={d, como:"OS desdobrada: a DTS foi lançada como "+numDts(d)};
+        else if((d=doDia.find(x=>{ const dk=chaveOS(numDts(x));
+                   return pareceOS(dk) && umaDiferenca(k,dk) && !visitasPorChave[dk+"|"+v.data]; })))
+          r={d, como:"um dígito diferente: a DTS foi lançada como "+numDts(d)};
+        else if(semAcento(v.bairro) && (d=doDia.find(x=>!usadas.has(x.id) && !pareceOS(numDts(x)) &&
+                   semAcento(x.localizacao).includes(semAcento(v.bairro)) &&
+                   [null, v.equipe].includes(equipeDoLider(x))))){
+          usadas.add(d.id);
+          r={d, como:"provável: DTS sem número da OS, no mesmo bairro (“"+numDts(d)+"”)"};
+        }
+        return (parecidas[v.id_atividade]=r);
+      }
+      // Ordem fixa para a distribuição das DTS sem número não depender do filtro da tela.
+      [...visitas].filter(v=>v.exige==="exige"||v.exige==="conferir")
+        .sort((a,b)=>(a.data+a.equipe+a.os).localeCompare(b.data+b.equipe+b.os))
+        .forEach(v=>{ if(!comDts(v)) parecida(v); });
+
       const exigem=visitas.filter(v=>v.exige==="exige");
-      const semDts=exigem.filter(v=>daEquipe(v) && !comDts(v));
+      const semDts=exigem.filter(v=>daEquipe(v) && !comDts(v) && !parecida(v));
+      const numDif=exigem.filter(v=>daEquipe(v) && !comDts(v) && parecida(v));
       const cobertas=exigem.filter(v=>daEquipe(v) && comDts(v));
-      const conferir=visitas.filter(v=>v.exige==="conferir" && daEquipe(v) && !comDts(v));
-      const totalExige=semDts.length+cobertas.length;
-      const pct=totalExige ? Math.round(100*cobertas.length/totalExige) : null;
+      const conferir=visitas.filter(v=>v.exige==="conferir" && daEquipe(v) && !comDts(v) && !parecida(v));
+      const totalExige=semDts.length+numDif.length+cobertas.length;
+      const pct=totalExige ? Math.round(100*(cobertas.length+numDif.length)/totalExige) : null;
 
       const porEquipe=equipes.map(e=>{
         const ex=exigem.filter(v=>v.equipe===e);
-        const ok=ex.filter(v=>comDts(v)).length;
+        const ok=ex.filter(v=>comDts(v)||parecida(v)).length;
         return {e, n:ex.length, ok, p:ex.length?Math.round(100*ok/ex.length):null};
       }).filter(x=>x.n>0).sort((a,b)=>(a.p??101)-(b.p??101));
 
@@ -2707,6 +2755,13 @@
             {conferir.length===0 ? <p style={{fontSize:13,color:"#777"}}>Nada a conferir.</p>
               : conferir.map(v=><Linha key={v.id_atividade} v={v}
                   extra={(v.tempo_h!=null?Number(v.tempo_h).toFixed(1).replace(".",",")+"h na OS · ":"")+(v.motivo||"")} />)}
+          </Bloco>
+
+          <Bloco id="dif" titulo="DTS com número diferente" qtd={numDif.length} cor={AMAR}
+            nota="A equipe fez a DTS, mas lançou outro número. Conta como coberta; vale avisar o encarregado para acertar o número da próxima vez.">
+            {numDif.length===0 ? <p style={{fontSize:13,color:"#777"}}>Nenhuma.</p>
+              : numDif.map(v=>{ const pr=parecida(v); return <Linha key={v.id_atividade} v={v}
+                  extra={<>{pr.como} · <a onClick={()=>abrirPdf(pr.d)} style={{color:AZUL,cursor:"pointer",fontWeight:600}}>ver DTS</a></>} />; })}
           </Bloco>
 
           <Bloco id="com" titulo="OS com DTS" qtd={cobertas.length} cor={VERDE} nota="Toque em “ver DTS” para abrir o PDF.">
