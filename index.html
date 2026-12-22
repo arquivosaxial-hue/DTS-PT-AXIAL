@@ -175,7 +175,7 @@ const {
   useRef,
   useEffect
 } = React;
-const APP_VERSION = "V25";
+const APP_VERSION = "V26";
 
 // ===== CONFIG SUPABASE =====
 const SUPABASE_URL = "https://atbkjmvogkuekrcoevkn.supabase.co";
@@ -3622,7 +3622,8 @@ function EquipeDoDocumento({
 // ex-funcionário, e é justamente o histórico dele que a defesa precisa. Quem sai
 // vira "desligado": some do formulário em campo, continua no banco e nos filtros.
 function TelaEfetivo({
-  onVoltar
+  onVoltar,
+  soLeitura = false
 }) {
   const [lista, setLista] = useState([]);
   const [carregando, setCarregando] = useState(false);
@@ -3887,7 +3888,14 @@ function TelaEfetivo({
       color: "#2E7D32",
       fontSize: 13
     }
-  }, msg), /*#__PURE__*/React.createElement("div", {
+  }, msg), soLeitura && /*#__PURE__*/React.createElement("div", {
+    className: "section"
+  }, /*#__PURE__*/React.createElement("p", {
+    className: "hint",
+    style: {
+      margin: 0
+    }
+  }, "Acesso somente leitura: d\xE1 para consultar o efetivo, mas n\xE3o importar, cadastrar nem alterar.")), !soLeitura && /*#__PURE__*/React.createElement("div", {
     className: "section"
   }, /*#__PURE__*/React.createElement("h2", null, "Importar planilha"), /*#__PURE__*/React.createElement("p", {
     className: "hint"
@@ -4009,7 +4017,7 @@ function TelaEfetivo({
       padding: "8px 10px",
       margin: "10px 0 0"
     }
-  }, previa.ruins.length, " linha(s) ignoradas: ", previa.ruins.slice(0, 5).map(r => "linha " + r.linha + " (" + r.motivo + ")").join("; "), previa.ruins.length > 5 ? "…" : ""))), /*#__PURE__*/React.createElement("div", {
+  }, previa.ruins.length, " linha(s) ignoradas: ", previa.ruins.slice(0, 5).map(r => "linha " + r.linha + " (" + r.motivo + ")").join("; "), previa.ruins.length > 5 ? "…" : ""))), !soLeitura && /*#__PURE__*/React.createElement("div", {
     className: "section"
   }, /*#__PURE__*/React.createElement("h2", null, "Cadastrar um colaborador"), /*#__PURE__*/React.createElement("div", {
     style: {
@@ -4154,7 +4162,7 @@ function TelaEfetivo({
       fontSize: 11,
       color: "#B07A16"
     }
-  }, "sem rubrica"), /*#__PURE__*/React.createElement("button", {
+  }, "sem rubrica"), !soLeitura && /*#__PURE__*/React.createElement("button", {
     className: "btn btn-light",
     style: {
       fontSize: 11,
@@ -4168,7 +4176,7 @@ function TelaEfetivo({
       fontWeight: 600,
       color: cor[c.situacao] || "#666"
     }
-  }, c.situacao), /*#__PURE__*/React.createElement("select", {
+  }, c.situacao), !soLeitura && /*#__PURE__*/React.createElement("select", {
     value: c.situacao,
     onChange: e => mudarSituacao(c, e.target.value),
     disabled: carregando,
@@ -5489,6 +5497,27 @@ function PainelAdm({
   const [colabFiltro, setColabFiltro] = useState("");
   const [ativFiltro, setAtivFiltro] = useState("");
   const [verEfetivo, setVerEfetivo] = useState(false);
+  // Papel de quem entrou. "leitor" (V26) consulta e baixa tudo, mas não exclui nem
+  // edita. A trava de verdade é do banco (banco/09-leitor.sql): aqui só se escondem
+  // os botões, para o leitor não dar com um erro de permissão a cada clique.
+  const [papel, setPapel] = useState(null);
+  const soLeitura = papel !== "admin"; // enquanto não sabe, esconde (falha para o lado seguro)
+  useEffect(() => {
+    if (!sessao) {
+      setPapel(null);
+      return;
+    }
+    let vivo = true;
+    supa.from("perfis").select("papel,ativo").eq("usuario_id", sessao.user.id).maybeSingle().then(({
+      data,
+      error
+    }) => {
+      if (vivo) setPapel(!error && data && data.ativo ? data.papel : "nenhum");
+    });
+    return () => {
+      vivo = false;
+    };
+  }, [sessao]);
   const [verOS, setVerOS] = useState(false);
   const [equipeAberta, setEquipeAberta] = useState(null); // id do documento expandido
   const [lista, setLista] = useState([]);
@@ -6629,7 +6658,8 @@ function PainelAdm({
     }, "\u2190 Voltar ao in\xEDcio")));
   }
   if (verEfetivo) return /*#__PURE__*/React.createElement(TelaEfetivo, {
-    onVoltar: () => setVerEfetivo(false)
+    onVoltar: () => setVerEfetivo(false),
+    soLeitura: soLeitura
   });
   if (verOS) return /*#__PURE__*/React.createElement(TelaOSxDTS, {
     onVoltar: () => setVerOS(false)
@@ -6706,7 +6736,16 @@ function PainelAdm({
       fontSize: 11.5,
       color: "#B5D4F4"
     }
-  }, sessao.user.email)), trocando && fatores && /*#__PURE__*/React.createElement("div", {
+  }, sessao.user.email, papel === "leitor" && /*#__PURE__*/React.createElement("span", {
+    style: {
+      marginLeft: 8,
+      background: "rgba(255,255,255,.18)",
+      padding: "1px 8px",
+      borderRadius: 20,
+      fontWeight: 700,
+      color: "#fff"
+    }
+  }, "somente leitura"))), trocando && fatores && /*#__PURE__*/React.createElement("div", {
     style: {
       border: "1px solid #dbe6f2",
       background: "#f7fafd",
@@ -6993,7 +7032,7 @@ function PainelAdm({
     cor: "#7A5510",
     fundo: "#FFF6E5",
     dica: "Cada documento seguido de uma folha com as fotos da equipe. Uso interno."
-  }, "Com fotos (interno)")), /*#__PURE__*/React.createElement(Secao, {
+  }, "Com fotos (interno)")), !soLeitura && /*#__PURE__*/React.createElement(Secao, {
     titulo: "Manuten\xE7\xE3o"
   }, /*#__PURE__*/React.createElement(Acao, {
     onClick: () => {
@@ -7021,7 +7060,7 @@ function PainelAdm({
     fundo: "#A32D2D",
     borda: "#A32D2D",
     dica: "Exclus\xE3o definitiva: apaga registros, PDFs e fotos. N\xE3o tem volta."
-  }, "Esvaziar lixeira")), verLixeira ? /*#__PURE__*/React.createElement("p", {
+  }, "Esvaziar lixeira")), !soLeitura && (verLixeira ? /*#__PURE__*/React.createElement("p", {
     style: {
       fontSize: 12,
       color: "#0C447C",
@@ -7041,7 +7080,7 @@ function PainelAdm({
       color: "#999",
       margin: "8px 0 0"
     }
-  }, "Os registros do per\xEDodo em \"De/At\xE9\" saem das listagens e v\xE3o para a lixeira.", /*#__PURE__*/React.createElement("b", null, " N\xE3o \xE9 exclus\xE3o definitiva:"), " os PDFs s\xE3o mantidos e os registros podem ser restaurados em \"Ver lixeira\". A a\xE7\xE3o pede confirma\xE7\xE3o."), orfaos && orfaos.length > 0 && /*#__PURE__*/React.createElement("div", {
+  }, "Os registros do per\xEDodo em \"De/At\xE9\" saem das listagens e v\xE3o para a lixeira.", /*#__PURE__*/React.createElement("b", null, " N\xE3o \xE9 exclus\xE3o definitiva:"), " os PDFs s\xE3o mantidos e os registros podem ser restaurados em \"Ver lixeira\". A a\xE7\xE3o pede confirma\xE7\xE3o.")), !soLeitura && orfaos && orfaos.length > 0 && /*#__PURE__*/React.createElement("div", {
     style: {
       border: "1px solid #E7C77A",
       background: "#FFF6E5",
@@ -7180,7 +7219,12 @@ function PainelAdm({
       padding: "7px 12px"
     },
     onClick: () => baixar(item)
-  }, "Baixar PDF")) : /*#__PURE__*/React.createElement("label", {
+  }, "Baixar PDF")) : soLeitura ? /*#__PURE__*/React.createElement("span", {
+    style: {
+      fontSize: 12,
+      color: "#999"
+    }
+  }, "sem PDF") : /*#__PURE__*/React.createElement("label", {
     className: "btn btn-light",
     style: {
       fontSize: 13,
@@ -7206,7 +7250,7 @@ function PainelAdm({
     },
     title: "Quem assinou, a que horas e com que intervalo",
     onClick: () => setEquipeAberta(x => x === item.id ? null : item.id)
-  }, equipeAberta === item.id ? "Ocultar equipe" : "Ver equipe"), verLixeira ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
+  }, equipeAberta === item.id ? "Ocultar equipe" : "Ver equipe"), soLeitura ? null : verLixeira ? /*#__PURE__*/React.createElement(React.Fragment, null, /*#__PURE__*/React.createElement("button", {
     style: {
       fontSize: 13,
       padding: "7px 10px",

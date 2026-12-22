@@ -168,7 +168,7 @@
 
   <script type="text/babel">
     const { useState, useRef, useEffect } = React;
-    const APP_VERSION = "V25";
+    const APP_VERSION = "V26";
 
     // ===== CONFIG SUPABASE =====
     const SUPABASE_URL = "https://atbkjmvogkuekrcoevkn.supabase.co";
@@ -2001,7 +2001,7 @@
     // Ninguém é APAGADO desta tabela. Quem processa a empresa costuma ser
     // ex-funcionário, e é justamente o histórico dele que a defesa precisa. Quem sai
     // vira "desligado": some do formulário em campo, continua no banco e nos filtros.
-    function TelaEfetivo({ onVoltar }){
+    function TelaEfetivo({ onVoltar, soLeitura=false }){
       const [lista,setLista]=useState([]);
       const [carregando,setCarregando]=useState(false);
       const [msg,setMsg]=useState("");
@@ -2175,7 +2175,9 @@
         {msg && <p style={{color:"#2E7D32",fontSize:13}}>{msg}</p>}
 
         {/* ---------------- importar planilha ---------------- */}
-        <div className="section">
+        {soLeitura && <div className="section"><p className="hint" style={{margin:0}}>
+          Acesso somente leitura: dá para consultar o efetivo, mas não importar, cadastrar nem alterar.</p></div>}
+        {!soLeitura && <div className="section">
           <h2>Importar planilha</h2>
           <p className="hint">
             <b>Mais rápido:</b> abra a planilha no Excel, selecione tudo (Ctrl+A), copie
@@ -2240,10 +2242,10 @@
               )}
             </div>
           )}
-        </div>
+        </div>}
 
         {/* ---------------- cadastrar um ---------------- */}
-        <div className="section">
+        {!soLeitura && <div className="section">
           <h2>Cadastrar um colaborador</h2>
           <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"flex-end"}}>
             <div><label>Matrícula</label>
@@ -2259,7 +2261,7 @@
           <p className="hint" style={{marginTop:6}}>
             Matrícula que já existe é atualizada, não duplicada.
           </p>
-        </div>
+        </div>}
 
         {/* ---------------- lista ---------------- */}
         <div className="section">
@@ -2305,17 +2307,17 @@
                   ? <img src={c.rubrica_ref} alt="rubrica de referência" title="Rubrica cadastrada"
                       style={{height:26,background:"#fff",border:"1px solid #eee",borderRadius:4}} />
                   : <span style={{fontSize:11,color:"#B07A16"}}>sem rubrica</span>}
-                <button className="btn btn-light" style={{fontSize:11,padding:"4px 9px"}}
+                {!soLeitura && <button className="btn btn-light" style={{fontSize:11,padding:"4px 9px"}}
                   onClick={()=>setRubricando(c)} disabled={carregando}>
                   {c.rubrica_ref ? "Refazer" : "Colher rubrica"}
-                </button>
+                </button>}
                 <span style={{fontSize:11,fontWeight:600,color:cor[c.situacao]||"#666"}}>{c.situacao}</span>
-                <select value={c.situacao} onChange={e=>mudarSituacao(c, e.target.value)} disabled={carregando}
+                {!soLeitura && <select value={c.situacao} onChange={e=>mudarSituacao(c, e.target.value)} disabled={carregando}
                   style={{padding:"5px 7px",fontSize:12,border:"1px solid #ccc",borderRadius:6,background:"#fff"}}>
                   <option value="ativo">ativo</option>
                   <option value="afastado">afastado</option>
                   <option value="desligado">desligado</option>
-                </select>
+                </select>}
               </div>
             ))}
           </div>
@@ -3095,6 +3097,18 @@
       const [colabFiltro,setColabFiltro]=useState("");
       const [ativFiltro,setAtivFiltro]=useState("");
       const [verEfetivo,setVerEfetivo]=useState(false);
+      // Papel de quem entrou. "leitor" (V26) consulta e baixa tudo, mas não exclui nem
+      // edita. A trava de verdade é do banco (banco/09-leitor.sql): aqui só se escondem
+      // os botões, para o leitor não dar com um erro de permissão a cada clique.
+      const [papel,setPapel]=useState(null);
+      const soLeitura = papel!=="admin";   // enquanto não sabe, esconde (falha para o lado seguro)
+      useEffect(()=>{
+        if(!sessao){ setPapel(null); return; }
+        let vivo=true;
+        supa.from("perfis").select("papel,ativo").eq("usuario_id", sessao.user.id).maybeSingle()
+          .then(({data,error})=>{ if(vivo) setPapel(!error && data && data.ativo ? data.papel : "nenhum"); });
+        return ()=>{ vivo=false; };
+      },[sessao]);
       const [verOS,setVerOS]=useState(false);
       const [equipeAberta,setEquipeAberta]=useState(null);   // id do documento expandido
       const [lista,setLista]=useState([]);
@@ -3847,7 +3861,7 @@
         </div>);
       }
 
-      if(verEfetivo) return <TelaEfetivo onVoltar={()=>setVerEfetivo(false)} />;
+      if(verEfetivo) return <TelaEfetivo onVoltar={()=>setVerEfetivo(false)} soLeitura={soLeitura} />;
       if(verOS) return <TelaOSxDTS onVoltar={()=>setVerOS(false)} />;
 
       return (<div style={{maxWidth:760,margin:"0 auto",padding:16,background:"#fff",minHeight:"100vh"}}>
@@ -3872,7 +3886,9 @@
               ))}
             </div>
           </div>
-          <p style={{margin:"10px 0 0",fontSize:11.5,color:"#B5D4F4"}}>{sessao.user.email}</p>
+          <p style={{margin:"10px 0 0",fontSize:11.5,color:"#B5D4F4"}}>{sessao.user.email}
+            {papel==="leitor" && <span style={{marginLeft:8,background:"rgba(255,255,255,.18)",padding:"1px 8px",
+              borderRadius:20,fontWeight:700,color:"#fff"}}>somente leitura</span>}</p>
         </div>
 
         {trocando && fatores && (
@@ -4001,7 +4017,7 @@
           </Secao>
 
           {/* Bloco 3: o que mexe no acervo */}
-          <Secao titulo="Manutenção">
+          {!soLeitura && <Secao titulo="Manutenção">
             <Acao onClick={()=>{ const v=!verLixeira; setVerLixeira(v); setLista([]); buscar(v); }}
               disabled={carregando} cor={verLixeira?"#0C447C":undefined} fundo={verLixeira?"#E6F1FB":undefined}>
               {verLixeira?"← Ver registros ativos":"Ver lixeira"}</Acao>
@@ -4018,8 +4034,8 @@
                 dica="Exclusão definitiva: apaga registros, PDFs e fotos. Não tem volta.">
                 Esvaziar lixeira</Acao>
             )}
-          </Secao>
-          {verLixeira
+          </Secao>}
+          {!soLeitura && (verLixeira
             ? <p style={{fontSize:12,color:"#0C447C",margin:"8px 0 0",background:"#E6F1FB",border:"1px solid #BBD6F0",borderRadius:8,padding:"8px 10px"}}>
                 Você está vendo a <b>lixeira</b>: registros que saíram das listagens mas continuam
                 no banco, com o PDF preservado. "Restaurar" devolve o registro ao normal.
@@ -4031,9 +4047,9 @@
                 Os registros do período em "De/Até" saem das listagens e vão para a lixeira.
                 <b> Não é exclusão definitiva:</b> os PDFs são mantidos e os registros podem ser
                 restaurados em "Ver lixeira". A ação pede confirmação.
-              </p>
+              </p>)
           }
-          {orfaos && orfaos.length>0 && (
+          {!soLeitura && orfaos && orfaos.length>0 && (
             <div style={{border:"1px solid #E7C77A",background:"#FFF6E5",borderRadius:10,
                          padding:"12px 14px",margin:"12px 0"}}>
               <div style={{fontSize:13.5,color:"#7A5510",marginBottom:8}}>
@@ -4097,6 +4113,7 @@
                       <button className="btn btn-light" style={{fontSize:13,padding:"7px 12px"}} onClick={()=>visualizar(item)}>Visualizar</button>
                       <button className="btn btn-light" style={{fontSize:13,padding:"7px 12px"}} onClick={()=>baixar(item)}>Baixar PDF</button>
                     </React.Fragment>
+                  : soLeitura ? <span style={{fontSize:12,color:"#999"}}>sem PDF</span>
                   : <label className="btn btn-light" style={{fontSize:13,padding:"7px 12px",cursor:"pointer"}}>
                       Anexar PDF
                       <input type="file" accept="application/pdf" style={{display:"none"}} onChange={e=>{ const f=e.target.files&&e.target.files[0]; e.target.value=""; anexarPdf(item,f); }} />
@@ -4107,7 +4124,7 @@
                   onClick={()=>setEquipeAberta(x=>x===item.id?null:item.id)}>
                   {equipeAberta===item.id ? "Ocultar equipe" : "Ver equipe"}
                 </button>
-                {verLixeira
+                {soLeitura ? null : verLixeira
                   ? <React.Fragment>
                       <button style={{fontSize:13,padding:"7px 10px",borderRadius:8,border:"1px solid #2E7D32",background:"#fff",color:"#2E7D32",cursor:"pointer"}}
                         onClick={()=>restaurar(item)} title="Tirar da lixeira e voltar às listagens">Restaurar</button>
