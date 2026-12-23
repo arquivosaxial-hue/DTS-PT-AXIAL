@@ -175,7 +175,7 @@ const {
   useRef,
   useEffect
 } = React;
-const APP_VERSION = "V26";
+const APP_VERSION = "V27";
 
 // ===== CONFIG SUPABASE =====
 const SUPABASE_URL = "https://atbkjmvogkuekrcoevkn.supabase.co";
@@ -572,6 +572,14 @@ const LIMITES_DTS = {
 // não se encaixa, e um campo livre reabriria justamente o problema que esta
 // lista fecha.
 const SERVICOS = ["Reaterro", "Recomposição de Calçada", "Base de Concreto", "Recomposição de Lajota/Paralelepípedo", "Plantio de Grama", "Recomposição de Asfalto Quente (CBUQ)", "Recomposição de Asfalto Frio", "Pintura Viária", "Serviços Gerais"];
+
+// Equipes da Axial como aparecem no sistema da Iguá (V27). É o código que liga a DTS
+// às visitas do controle OS × DTS e ao filtro por equipe do painel. Equipe nova entra
+// aqui. "Outra" grava sem equipe, e o banco tenta deduzir pela OS (ver banco/10).
+const EQUIPES = ["RIO470T", "RIO480T", "RIO716T", "RIO826T", "RIO843T", "RIO844T"];
+const OUTRA_EQUIPE = "__outra__";
+// A equipe de um aparelho quase nunca muda: a última escolha volta preenchida.
+const CHAVE_EQUIPE = "axial_equipe_v1";
 function fmtData(d) {
   const dd = String(d.getDate()).padStart(2, "0"),
     mm = String(d.getMonth() + 1).padStart(2, "0");
@@ -1936,6 +1944,13 @@ function App({
   const [numeroOs, setNumeroOs] = useState("");
   const [elaborador, setElaborador] = useState("");
   const [lider, setLider] = useState("");
+  const [codEquipe, setCodEquipe] = useState(() => {
+    try {
+      return localStorage.getItem(CHAVE_EQUIPE) || "";
+    } catch (e) {
+      return "";
+    }
+  });
   const [area, setArea] = useState("");
   const [atividade, setAtividade] = useState(""); // EM BRANCO agora
   const [local, setLocal] = useState("");
@@ -2003,6 +2018,7 @@ function App({
     numeroOs,
     elaborador,
     lider,
+    codEquipe,
     area,
     atividade,
     local,
@@ -2021,7 +2037,7 @@ function App({
       nome: m.nome
     }))
   });
-  const [rascunho, setRascunho] = useRascunho("dts", instantaneo, [numeroOs, elaborador, lider, area, atividade, local, tipoEquipe, empresa, empresaOutra, criticas, etapasSel, riscoSel, etapasOutras, riscosManuais, epis, outros, equipe]);
+  const [rascunho, setRascunho] = useRascunho("dts", instantaneo, [numeroOs, elaborador, lider, codEquipe, area, atividade, local, tipoEquipe, empresa, empresaOutra, criticas, etapasSel, riscoSel, etapasOutras, riscosManuais, epis, outros, equipe]);
   const baixarRecente = item => {
     try {
       const blob = new Blob([item.bytes], {
@@ -2086,6 +2102,7 @@ function App({
     setNumeroOs(d.numeroOs || "");
     setElaborador(d.elaborador || "");
     setLider(d.lider || "");
+    if (d.codEquipe) setCodEquipe(d.codEquipe);
     setArea(d.area || "");
     setAtividade(d.atividade || "");
     setLocal(d.local || "");
@@ -2298,6 +2315,8 @@ function App({
       localizacao: local,
       tipo_equipe: tipoEquipe,
       empresa: empresaEfetiva,
+      // "Outra" vai vazio: o banco deduz pela OS em vez de guardar um rótulo sem uso
+      equipe: codEquipe && codEquipe !== OUTRA_EQUIPE ? codEquipe : null,
       atividades_criticas: criticas,
       // O marcador vai DENTRO de 'riscos' (jsonb que já existe) de propósito: assim o
       // aprovador enxerga o alerta sem precisar de coluna nova no banco.
@@ -2598,6 +2617,10 @@ function App({
       mostraToast("Selecione o serviço executado.", true);
       return;
     }
+    if (!codEquipe) {
+      mostraToast("Selecione a equipe (ou \"Outra\", se não estiver na lista).", true);
+      return;
+    }
     if (tipoEquipe === "contratada" && !empresaEfetiva.trim()) {
       mostraToast("Informe o nome da empresa contratada.", true);
       return;
@@ -2678,6 +2701,7 @@ function App({
         numeroOs,
         elaborador,
         lider,
+        codEquipe,
         area,
         atividade,
         local,
@@ -2930,7 +2954,31 @@ function App({
     maxLength: LIMITES_DTS.lider,
     value: lider,
     onChange: e => setLider(e.target.value)
-  })), /*#__PURE__*/React.createElement("div", {
+  }), /*#__PURE__*/React.createElement("label", null, "Equipe"), /*#__PURE__*/React.createElement("select", {
+    value: codEquipe,
+    onChange: e => {
+      const v = e.target.value;
+      setCodEquipe(v);
+      try {
+        localStorage.setItem(CHAVE_EQUIPE, v);
+      } catch (_) {}
+    },
+    style: {
+      width: "100%",
+      padding: 11,
+      fontSize: 15,
+      border: "1px solid #ccc",
+      borderRadius: 8,
+      background: "#fff"
+    }
+  }, /*#__PURE__*/React.createElement("option", {
+    value: ""
+  }, "Selecione a equipe\u2026"), EQUIPES.map(q => /*#__PURE__*/React.createElement("option", {
+    key: q,
+    value: q
+  }, q)), /*#__PURE__*/React.createElement("option", {
+    value: OUTRA_EQUIPE
+  }, "Outra / n\xE3o est\xE1 na lista"))), /*#__PURE__*/React.createElement("div", {
     className: "section"
   }, /*#__PURE__*/React.createElement("h2", null, "Atividades cr\xEDticas (requer PT)"), /*#__PURE__*/React.createElement(PillGroup, {
     options: CRITICAS,
@@ -3262,7 +3310,9 @@ const CFG_DTS = {
   alertaRisco: true,
   filtroAtividade: true,
   // só a DTS tem a coluna 'atividade' com a lista fechada
-  select: "id,created_at,numero_os,atividade,localizacao,lider_frente,pdf_path,data_atividade,riscos,excluido_em"
+  filtroEquipe: true,
+  // só a DTS tem a coluna 'equipe' (banco/10)
+  select: "id,created_at,numero_os,atividade,localizacao,lider_frente,equipe,equipe_origem,pdf_path,data_atividade,riscos,excluido_em"
 };
 // As tabelas pt_quente / pt_quente_colaborador são anteriores à unificação em 'pt'.
 // Nenhuma tela usa mais, e o acesso anônimo a elas foi fechado no banco em 15/08/2026.
@@ -5496,6 +5546,7 @@ function PainelAdm({
   const [osFiltro, setOsFiltro] = useState("");
   const [colabFiltro, setColabFiltro] = useState("");
   const [ativFiltro, setAtivFiltro] = useState("");
+  const [equipeFiltro, setEquipeFiltro] = useState(""); // "" todas | código | "__sem__"
   const [verEfetivo, setVerEfetivo] = useState(false);
   // Papel de quem entrou. "leitor" (V26) consulta e baixa tudo, mas não exclui nem
   // edita. A trava de verdade é do banco (banco/09-leitor.sql): aqui só se escondem
@@ -5614,6 +5665,7 @@ function PainelAdm({
     // OS parcial: a revisão vira sufixo (" Rev.01"), então igualdade não serve
     if (osFiltro.trim()) q = q.ilike("numero_os", "%" + osFiltro.trim() + "%");
     if (cfg.filtroAtividade && ativFiltro) q = q.eq("atividade", ativFiltro);
+    if (cfg.filtroEquipe && equipeFiltro) q = equipeFiltro === "__sem__" ? q.is("equipe", null) : q.eq("equipe", equipeFiltro);
     const alvo = colabFiltro.trim();
     if (alvo) {
       // só dígitos = matrícula; qualquer outra coisa = nome
@@ -5627,6 +5679,7 @@ function PainelAdm({
     if (cfg.filtroTipo && tipoFiltro) partes.push("tipo " + tipoFiltro);
     if (osFiltro.trim()) partes.push("OS contendo \"" + osFiltro.trim() + "\"");
     if (cfg.filtroAtividade && ativFiltro) partes.push("serviço \"" + ativFiltro + "\"");
+    if (cfg.filtroEquipe && equipeFiltro) partes.push(equipeFiltro === "__sem__" ? "sem equipe" : "equipe " + equipeFiltro);
     if (colabFiltro.trim()) partes.push("colaborador \"" + colabFiltro.trim() + "\"");
     return partes.length ? partes.join(", ") : "sem filtro nenhum";
   }
@@ -5637,6 +5690,7 @@ function PainelAdm({
     setOsFiltro("");
     setColabFiltro("");
     setAtivFiltro("");
+    setEquipeFiltro("");
   }
 
   // ---- RELATÓRIO POR COLABORADOR (CSV) ----
@@ -5667,7 +5721,7 @@ function PainelAdm({
         return;
       }
       const esc = v => '"' + String(v == null ? "" : v).replace(/"/g, '""') + '"';
-      const cab = ["Matricula", "Colaborador", "Data", "OS", "Documento", "Servico", "Local", "Lider"];
+      const cab = ["Matricula", "Colaborador", "Data", "OS", "Documento", "Servico", "Local", "Lider"].concat(cfg.filtroEquipe ? ["Equipe"] : []);
       const linhas = [cab.map(esc).join(";")];
       let semNinguem = 0;
       for (const d of docs) {
@@ -5677,7 +5731,7 @@ function PainelAdm({
           continue;
         }
         for (const c of equipe) {
-          linhas.push([c.codigo || "", c.nome || "", d.data_atividade || (d.created_at || "").slice(0, 10), d.numero_os || "", cfg.rotulo + (d.tipo ? " " + d.tipo : ""), d[cfg.colTitulo] || "", d[cfg.colLocal] || "", d[cfg.colLider] || ""].map(esc).join(";"));
+          linhas.push([c.codigo || "", c.nome || "", d.data_atividade || (d.created_at || "").slice(0, 10), d.numero_os || "", cfg.rotulo + (d.tipo ? " " + d.tipo : ""), d[cfg.colTitulo] || "", d[cfg.colLocal] || "", d[cfg.colLider] || ""].concat(cfg.filtroEquipe ? [d.equipe || ""] : []).map(esc).join(";"));
         }
       }
       // BOM: sem ele o Excel abre "João" como "JoÃ£o"
@@ -6979,7 +7033,24 @@ function PainelAdm({
   }, "Todos"), SERVICOS.map(s => /*#__PURE__*/React.createElement("option", {
     key: s,
     value: s
-  }, s))))), /*#__PURE__*/React.createElement("div", {
+  }, s)))), cfg.filtroEquipe && /*#__PURE__*/React.createElement("div", null, /*#__PURE__*/React.createElement("label", null, "Equipe"), /*#__PURE__*/React.createElement("select", {
+    value: equipeFiltro,
+    onChange: e => setEquipeFiltro(e.target.value),
+    style: {
+      padding: 9,
+      fontSize: 14,
+      border: "1px solid #ccc",
+      borderRadius: 8,
+      background: "#fff"
+    }
+  }, /*#__PURE__*/React.createElement("option", {
+    value: ""
+  }, "Todas"), EQUIPES.map(q => /*#__PURE__*/React.createElement("option", {
+    key: q,
+    value: q
+  }, q)), /*#__PURE__*/React.createElement("option", {
+    value: "__sem__"
+  }, "Sem equipe")))), /*#__PURE__*/React.createElement("div", {
     style: {
       display: "flex",
       gap: 8,
@@ -7194,7 +7265,9 @@ function PainelAdm({
       fontSize: 12,
       color: "#888"
     }
-  }, item.data_atividade || item.created_at?.slice(0, 10), " \xB7 ", item[cfg.colLocal] || "-", " \xB7 ", item[cfg.colLider] || "-"), cfg.alertaRisco && alertasRiscoAlto(item).length > 0 && /*#__PURE__*/React.createElement("div", {
+  }, item.data_atividade || item.created_at?.slice(0, 10), " \xB7 ", item[cfg.colLocal] || "-", " \xB7 ", item[cfg.colLider] || "-", cfg.filtroEquipe && /*#__PURE__*/React.createElement(React.Fragment, null, " \xB7 ", /*#__PURE__*/React.createElement("b", {
+    title: item.equipe_origem === "os" ? "Equipe deduzida pela OS (visitas da Iguá)" : undefined
+  }, item.equipe || "sem equipe", item.equipe_origem === "os" ? "*" : ""))), cfg.alertaRisco && alertasRiscoAlto(item).length > 0 && /*#__PURE__*/React.createElement("div", {
     style: {
       marginTop: 5,
       fontSize: 12,
