@@ -168,7 +168,7 @@
 
   <script type="text/babel">
     const { useState, useRef, useEffect } = React;
-    const APP_VERSION = "V27";
+    const APP_VERSION = "V28";
 
     // ===== CONFIG SUPABASE =====
     const SUPABASE_URL = "https://atbkjmvogkuekrcoevkn.supabase.co";
@@ -1779,7 +1779,7 @@
       colTitulo:"atividade", colLocal:"localizacao", colLider:"lider_frente", alertaRisco:true,
       filtroAtividade:true,   // só a DTS tem a coluna 'atividade' com a lista fechada
       filtroEquipe:true,      // só a DTS tem a coluna 'equipe' (banco/10)
-      select:"id,created_at,numero_os,atividade,localizacao,lider_frente,equipe,equipe_origem,pdf_path,data_atividade,riscos,excluido_em" };
+      select:"id,created_at,numero_os,atividade,localizacao,lider_frente,equipe,equipe_origem,pdf_path,data_atividade,riscos,excluido_em,arquivado_em" };
     // As tabelas pt_quente / pt_quente_colaborador são anteriores à unificação em 'pt'.
     // Nenhuma tela usa mais, e o acesso anônimo a elas foi fechado no banco em 15/08/2026.
     // O histórico continua lá; para consultá-lo, use o painel do Supabase.
@@ -1789,7 +1789,7 @@
     const CFG_PT={ tabela:"pt", colab:"pt_colaborador", fk:"pt_id", rotulo:"PT", prefixo:"PT",
       colTitulo:"descricao_trabalho", colLocal:"local_trabalho", colLider:"lider_atividade",
       filtroTipo:true, tipos:PT_TIPOS,
-      select:"id,created_at,tipo,numero_os,descricao_trabalho,local_trabalho,lider_atividade,pdf_path,data_atividade,excluido_em" };
+      select:"id,created_at,tipo,numero_os,descricao_trabalho,local_trabalho,lider_atividade,pdf_path,data_atividade,excluido_em,arquivado_em" };
 
     // Nomes dos riscos de nível Alto que ficaram sem barreira de Controle.
     // Checa o marcador gravado a partir da V35 E recalcula pelo conteúdo — assim as DTS
@@ -1996,7 +1996,9 @@
               <span style={{minWidth:56,color: l.intervalo!=null && l.intervalo<8000 ? "#A32D2D" : "#888"}}>
                 {l.intervalo==null ? "" : "+"+(l.intervalo/1000).toFixed(0)+"s"}
               </span>
-              {l.foto_path
+              {l.foto_path && item.arquivado_em
+                ? <span style={{color:"#7A5510",fontSize:11}}>foto arquivada</span>
+                : l.foto_path
                 ? <button className="btn btn-light" style={{fontSize:11,padding:"4px 9px"}}
                     onClick={()=>verFoto(l.foto_path)}>Ver foto</button>
                 : <span style={{color:l.foto_motivo?"#B07A16":"#bbb",fontSize:11}}
@@ -3385,6 +3387,9 @@
             +"Filtros em vigor: "+resumoFiltros()+"\n\n"
             +"Os documentos, as equipes, os PDFs e as fotos serão apagados e NÃO poderão ser "
             +"recuperados de nenhuma forma.\n\n"
+            +"Para LIBERAR ESPAÇO de documentos antigos que estão certos, não use isto: "
+            +"use \"Arquivar período\", que tira só os arquivos e mantém o histórico. "
+            +"Esvaziar é para documento errado ou duplicado.\n\n"
             +"Para confirmar, digite APAGAR:");
           if(conf===null) return;
           if(conf.trim().toUpperCase()!=="APAGAR"){ setMsg("Exclusão cancelada — o texto não confere."); return; }
@@ -3416,6 +3421,75 @@
             +fotos.length+" foto(s) removidos"
             +(arquivosErro?(" · "+arquivosErro+" lote(s) de arquivo falharam — use \"Procurar PDFs órfãos\""):"")+".");
         }catch(e){ setMsg("Erro ao esvaziar a lixeira: "+explicarErro(e)); }
+        finally{ setCarregando(false); }
+      }
+
+      // ---- ARQUIVAR PERÍODO (V28) ----
+      // O jeito de liberar espaço SEM perder o histórico. Até a V27 o caminho era mandar
+      // à lixeira e esvaziar — e isso apagava o registro e a equipe junto com o PDF. Foi
+      // assim que se perdeu ago–out/2026: as visitas da Iguá estavam lá, as DTS não, e
+      // não houve como saber se uma equipe tinha feito DTS. O espaço é dos ARQUIVOS (PDF
+      // ~1 MB, fotos); o registro pesa poucos KB. Então aqui sai só o arquivo:
+      //   - o documento e a equipe continuam no banco, visíveis, filtráveis, no CSV, no
+      //     índice por colaborador e no OS × DTS;
+      //   - pdf_path vira nulo e arquivado_em recebe a data. Com pdf_path nulo, todo o
+      //     resto do painel já trata como "sem PDF" (relatórios pulam, botões somem);
+      //   - marca o registro ANTES de apagar os arquivos: se o storage falhar, sobra
+      //     arquivo órfão (o "Procurar PDFs órfãos" acha), nunca documento apontando para
+      //     PDF que não existe.
+      // Exige o campo "Até" — arquivar sem data de corte levaria a semana corrente junto.
+      async function arquivarPeriodo(){
+        if(!ate){ setMsg("Preencha o campo \"Até\" com a data de corte antes de arquivar."); return; }
+        setCarregando(true); setMsg("");
+        try{
+          const montar=()=>{
+            let q=supa.from(cfg.tabela).select(selecaoComFiltros()).is("excluido_em",null).is("arquivado_em",null);
+            return aplicarFiltros(q);
+          };
+          const alvos=await buscarTudo(montar);
+          if(!alvos || !alvos.length){ setMsg("Nada a arquivar com os filtros atuais."); return; }
+          const ids=alvos.map(a=>a.id);
+          const pdfs=alvos.filter(a=>a.pdf_path).map(a=>a.pdf_path);
+          // fotos lidas à parte: com filtro de colaborador, a junção traria só a pessoa
+          // filtrada, e as fotos dos outros ficariam esquecidas no bucket
+          const fotos=[];
+          for(let i=0;i<ids.length;i+=200){
+            const { data, error }=await supa.from(cfg.colab).select("foto_path").in(cfg.fk, ids.slice(i,i+200));
+            if(error) throw error;
+            (data||[]).forEach(c=>{ if(c.foto_path) fotos.push(c.foto_path); });
+          }
+
+          const conf=window.prompt(
+            "ARQUIVAR "+alvos.length+" documento(s).\n\n"
+            +"Filtros em vigor: "+resumoFiltros()+"\n\n"
+            +"Saem do armazenamento "+pdfs.length+" PDF(s) e "+fotos.length+" foto(s). "
+            +"O registro, a equipe, a OS e a data CONTINUAM no painel — o histórico fica.\n\n"
+            +"Antes, baixe o \"Documentos (PDF único)\" e o \"Pacote do período\" deste mesmo "
+            +"filtro: depois disso os arquivos não voltam.\n\n"
+            +"Para confirmar, digite ARQUIVAR:");
+          if(conf===null) return;
+          if(conf.trim().toUpperCase()!=="ARQUIVAR"){ setMsg("Arquivamento cancelado — o texto não confere."); return; }
+
+          const quando=new Date().toISOString();
+          for(let i=0;i<ids.length;i+=200){
+            const { error }=await supa.from(cfg.tabela)
+              .update({ arquivado_em:quando, pdf_path:null }).in("id", ids.slice(i,i+200));
+            if(error) throw error;
+          }
+          let arquivosErro=0;
+          for(let i=0;i<pdfs.length;i+=100){
+            const { error }=await supa.storage.from("dts-pdfs").remove(pdfs.slice(i,i+100));
+            if(error) arquivosErro++;
+          }
+          for(let i=0;i<fotos.length;i+=100){
+            const { error }=await supa.storage.from("rubricas").remove(fotos.slice(i,i+100));
+            if(error) arquivosErro++;
+          }
+          setLista(l=>l.map(x=>ids.includes(x.id)?{...x,pdf_path:null,arquivado_em:quando}:x));
+          setMsg(alvos.length+" documento(s) arquivados · "+pdfs.length+" PDF(s) e "+fotos.length
+            +" foto(s) removidos do armazenamento · registros e equipes mantidos"
+            +(arquivosErro?(" · "+arquivosErro+" lote(s) de arquivo falharam — use \"Procurar PDFs órfãos\""):"")+".");
+        }catch(e){ setMsg("Erro ao arquivar: "+explicarErro(e)); }
         finally{ setCarregando(false); }
       }
 
@@ -4062,6 +4136,11 @@
               dica="Procura PDFs no Storage que nenhum documento referencia">
               Procurar PDFs órfãos</Acao>
             {!verLixeira && (
+              <Acao onClick={arquivarPeriodo} disabled={carregando} cor="#7A5510" fundo="#FFF6E5"
+                dica="Libera espaço: tira PDFs e fotos do armazenamento e mantém registro e equipe no painel">
+                Arquivar período</Acao>
+            )}
+            {!verLixeira && (
               <Acao onClick={excluirPeriodo} disabled={carregando} cor="#A32D2D"
                 dica="Os registros saem das listagens, mas podem ser restaurados">
                 Enviar período à lixeira</Acao>
@@ -4084,6 +4163,9 @@
                 Os registros do período em "De/Até" saem das listagens e vão para a lixeira.
                 <b> Não é exclusão definitiva:</b> os PDFs são mantidos e os registros podem ser
                 restaurados em "Ver lixeira". A ação pede confirmação.
+                <br/><b style={{color:"#7A5510"}}>Para liberar espaço, use "Arquivar período"</b>: saem
+                só os PDFs e as fotos, e o histórico (documento, equipe, OS, data) continua aqui.
+                Lixeira é para documento errado ou duplicado.
               </p>)
           }
           {!soLeitura && orfaos && orfaos.length>0 && (
@@ -4152,6 +4234,9 @@
                       <button className="btn btn-light" style={{fontSize:13,padding:"7px 12px"}} onClick={()=>visualizar(item)}>Visualizar</button>
                       <button className="btn btn-light" style={{fontSize:13,padding:"7px 12px"}} onClick={()=>baixar(item)}>Baixar PDF</button>
                     </React.Fragment>
+                  : item.arquivado_em ? <span style={{fontSize:12,color:"#7A5510"}}
+                      title="O PDF e as fotos saíram do armazenamento; o registro e a equipe ficam.">
+                      PDF arquivado em {String(item.arquivado_em).slice(8,10)+"/"+String(item.arquivado_em).slice(5,7)+"/"+String(item.arquivado_em).slice(0,4)}</span>
                   : soLeitura ? <span style={{fontSize:12,color:"#999"}}>sem PDF</span>
                   : <label className="btn btn-light" style={{fontSize:13,padding:"7px 12px",cursor:"pointer"}}>
                       Anexar PDF
